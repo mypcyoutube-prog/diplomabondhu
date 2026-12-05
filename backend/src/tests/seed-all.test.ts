@@ -6,6 +6,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { createApp } from '../app';
 import { runSeedAll } from '../scripts/seed-all';
 import { testEnv } from './setup';
@@ -49,7 +51,12 @@ beforeEach(async () => {
   for (const name of ['records', 'exams']) await results.collection(name).deleteMany({});
 });
 
-describe('seed-all on a completely empty database', () => {
+// The master seed file is git-ignored (user's own data never lives in the
+// repo), so these tests only run where the file exists locally.
+const seedFile = path.resolve(process.cwd(), 'data', 'full-database-seed.json');
+const describeIfSeedFile = existsSync(seedFile) ? describe : describe.skip;
+
+describeIfSeedFile('seed-all on a completely empty database', () => {
   it('refuses to run without admin credentials when the database is empty', async () => {
     await expect(runSeedAll({ adminEmail: 'admin@d.com', adminPassword: 'short' })).rejects.toThrow(/no admin/i);
   });
