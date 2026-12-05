@@ -30,8 +30,13 @@ export const hierarchyRefsSchema = z.object({
   chapterId: objectId.optional()
 }).strict();
 
+const uploadedFileUrl = z.string().regex(
+  /^\/materials\/files\/[0-9a-fA-F]{24}$/,
+  'Invalid uploaded file path'
+);
+
 export const materialPayloadSchema = z.object({
-  fileUrl: z.string().url().optional(),
+  fileUrl: z.union([z.string().url(), uploadedFileUrl]).optional(),
   externalUrl: z.string().url().optional(),
   examYear: z.number().int().min(1990).max(2100).optional(),
   sizeBytes: z.number().int().min(0).optional(),

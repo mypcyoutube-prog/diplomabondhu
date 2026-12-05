@@ -7,9 +7,10 @@ import { validate } from '../../middlewares/validate';
 import { ok, fail } from '../../core/response';
 import { PERMISSIONS } from '../../core/permissions';
 import * as svc from './results.service';
-import { checkQuerySchema, driveFolderBodySchema, driveKeyBodySchema, historyQuerySchema, importBodySchema, jobIdParamSchema, parseUrlBodySchema, type CheckQuery, type DriveFolderBody, type DriveKeyBody, type HistoryQuery, type ImportBody, type JobIdParam, type ParseUrlBody } from './results.schemas';
+import { adminRecordUpdateSchema, adminRecordsQuerySchema, checkQuerySchema, driveFolderBodySchema, driveKeyBodySchema, historyQuerySchema, importBodySchema, jobIdParamSchema, parseUrlBodySchema, recordIdParamSchema, type AdminRecordUpdate, type AdminRecordsQuery, type CheckQuery, type DriveFolderBody, type DriveKeyBody, type HistoryQuery, type ImportBody, type JobIdParam, type ParseUrlBody, type RecordIdParam } from './results.schemas';
 
 type Validated<T> = { validatedQuery?: T; validatedBody?: T };
+type ValidatedParams<T> = { validatedParams?: T };
 
 const checkRateLimit = rateLimit({
   windowMs: 5 * 60 * 1000,
@@ -200,6 +201,34 @@ export function resultsRoutes(env: Env) {
         body: JSON.stringify({ folderUrl: body.folderUrl, apiKey })
       });
       return res.status(status).set('content-type', 'application/json').send(upstream);
+    } catch (err) { next(err); }
+  });
+
+  router.get('/admin/records', validate({ query: adminRecordsQuerySchema }), async (req, res, next) => {
+    try {
+      const query = (req as unknown as Validated<AdminRecordsQuery>).validatedQuery!;
+      const { items, meta } = await svc.adminListRecords(env, query);
+      return ok(res, { items }, 200, meta);
+    } catch (err) { next(err); }
+  });
+
+  router.patch('/admin/records/:id', validate({ params: recordIdParamSchema, body: adminRecordUpdateSchema }), async (req, res, next) => {
+    try {
+      const params = (req as unknown as ValidatedParams<RecordIdParam>).validatedParams!;
+      const patch = req.body as AdminRecordUpdate;
+      const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+      if (Object.keys(clean).length === 0) {
+        return fail(res, 400, 'VALIDATION_ERROR', 'Nothing to update');
+      }
+      const item = await svc.adminUpdateRecord(env, params.id, clean, req.auth!.id, req.ip);
+      return ok(res, { item });
+    } catch (err) { next(err); }
+  });
+
+  router.delete('/admin/records/:id', validate({ params: recordIdParamSchema }), async (req, res, next) => {
+    try {
+      const params = (req as unknown as ValidatedParams<RecordIdParam>).validatedParams!;
+      return ok(res, await svc.adminDeleteRecord(env, params.id, req.auth!.id, req.ip));
     } catch (err) { next(err); }
   });
 

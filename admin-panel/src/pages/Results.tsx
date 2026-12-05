@@ -1,8 +1,22 @@
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { apiRaw } from '../api/client';
-import { useApiMutation, useApiQuery } from '../api/hooks';
-import { Badge, Button, Card, EmptyState, ErrorState, Input, PageHeader, Spinner, Table } from '../components/ui';
+import { api, apiRaw } from '../api/client';
+import { useApiMutation, useApiQuery, buildQuery } from '../api/hooks';
+import { Badge, Button, Card, EmptyState, ErrorState, Input, Modal, PageHeader, Pagination, Select, Spinner, Table } from '../components/ui';
+
+interface AdminRecord {
+  _id: string;
+  examId: string;
+  roll: string;
+  name: string | null;
+  registrationNo: string | null;
+  gpa: number | null;
+  cgpa: number | null;
+  status: string | null;
+  examSemester: number | null;
+  institute: string | null;
+  metaTitle: string | null;
+}
 
 interface ResultExam {
   examId: string;
@@ -171,6 +185,62 @@ export function ResultsPage() {
     queryKey: ['results', 'batches'],
     queryFn: () => apiRaw<{ batches: BatchInfo[] }>('/results/admin/batches')
   });
+
+  const [recExam, setRecExam] = useState('');
+  const [recRoll, setRecRoll] = useState('');
+  const [recPage, setRecPage] = useState(1);
+  const [editingRecord, setEditingRecord] = useState<AdminRecord | null>(null);
+  const [recForm, setRecForm] = useState({ name: '', registrationNo: '', cgpa: '', gpa: '', status: '', examSemester: '' });
+  const [recError, setRecError] = useState<string | null>(null);
+
+  const records = useApiQuery<{ items: AdminRecord[] }>(
+    ['results', 'records', recExam, recRoll, recPage],
+    `/results/admin/records${buildQuery({ examId: recExam || undefined, roll: recRoll.trim() || undefined, page: recPage, limit: 20 })}`
+  );
+  const recUpdateMut = useApiMutation(
+    (v: { id: string; body: Record<string, unknown> }) => api(`/results/admin/records/${v.id}`, { method: 'PATCH', body: v.body }),
+    [['results', 'records'], ['results', 'meta']]
+  );
+  const recDeleteMut = useApiMutation(
+    (id: string) => api(`/results/admin/records/${id}`, { method: 'DELETE' }),
+    [['results', 'records'], ['results', 'meta']]
+  );
+
+  const openRecordEdit = (r: AdminRecord) => {
+    setRecForm({
+      name: r.name ?? '',
+      registrationNo: r.registrationNo ?? '',
+      cgpa: r.cgpa != null ? String(r.cgpa) : '',
+      gpa: r.gpa != null ? String(r.gpa) : '',
+      status: r.status ?? '',
+      examSemester: r.examSemester != null ? String(r.examSemester) : ''
+    });
+    setEditingRecord(r);
+    setRecError(null);
+  };
+
+  const submitRecordEdit = () => {
+    if (!editingRecord) return;
+    setRecError(null);
+    const body: Record<string, unknown> = {};
+    const name = recForm.name.trim();
+    body.name = name || null;
+    const reg = recForm.registrationNo.trim();
+    body.registrationNo = reg || null;
+    const status = recForm.status.trim();
+    body.status = status || null;
+    for (const key of ['cgpa', 'gpa', 'examSemester'] as const) {
+      const raw = recForm[key].trim();
+      if (raw === '') { body[key] = null; continue; }
+      const num = Number(raw);
+      if (Number.isNaN(num)) { setRecError(`${key} must be a number or empty`); return; }
+      body[key] = num;
+    }
+    recUpdateMut.mutate(
+      { id: editingRecord._id, body },
+      { onSuccess: () => setEditingRecord(null), onError: (e) => setRecError(e.message) }
+    );
+  };
 
   const invalidate = [['results', 'meta'], ['results', 'batches']];
 
@@ -502,6 +572,91 @@ export function ResultsPage() {
           </Table>
         )}
       </Card>
+
+      <Card>
+        <h2 className="mb-3 font-semibold text-slate-800 dark:text-slate-100">4. Result records — edit or delete</h2>
+        <div className="mb-4 flex flex-wrap items-end gap-3">
+          <div className="min-w-[260px] flex-1">
+            <Select
+              label="Examination"
+              value={recExam}
+              onChange={(v) => { setRecExam(v); setRecPage(1); }}
+              options={[{ value: '', label: 'All exams' }, ...(exams.data?.data.exams ?? []).map((e) => ({ value: e.examId, label: e.title ? `${e.title} (${e.examId})` : e.examId }))]}
+            />
+          </div>
+          <div className="min-w-[200px] flex-1">
+            <Input
+              label="Search by roll"
+              value={recRoll}
+              onChange={(v) => { setRecRoll(v); setRecPage(1); }}
+              placeholder="e.g. 410123"
+            />
+          </div>
+        </div>
+        {records.isLoading && <Spinner />}
+        {records.isError && <ErrorState message={records.error.message} onRetry={() => void records.refetch()} />}
+        {records.data && records.data.data.items.length === 0 && (
+          <EmptyState message="No result records match this filter." />
+        )}
+        {records.data && records.data.data.items.length > 0 && (
+          <>
+            <Table head={['Roll', 'Name', 'GPA', 'CGPA', 'Status', 'Sem', 'Exam', 'Actions']}>
+              {records.data.data.items.map((r) => (
+                <tr key={r._id} className="hover:bg-slate-50 dark:hover:bg-navy-700">
+                  <td className="px-3 py-2 font-mono text-sm">{r.roll}</td>
+                  <td className="px-3 py-2">{r.name ?? '—'}</td>
+                  <td className="px-3 py-2">{r.gpa ?? '—'}</td>
+                  <td className="px-3 py-2">{r.cgpa ?? '—'}</td>
+                  <td className="px-3 py-2">
+                    <Badge tone={r.status === 'fail' ? 'red' : r.status === 'referred' ? 'amber' : 'green'}>{r.status ?? '—'}</Badge>
+                  </td>
+                  <td className="px-3 py-2">{r.examSemester ?? '—'}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{r.examId}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="ghost" onClick={() => openRecordEdit(r)}>Edit</Button>
+                      <Button
+                        variant="danger"
+                        onClick={() => {
+                          if (window.confirm(`Delete result record for roll ${r.roll} (${r.examId})? This cannot be undone.`)) {
+                            recDeleteMut.mutate(r._id, { onError: (e) => setRecError(e.message) });
+                          }
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+            <div className="px-4 pb-4">
+              <Pagination page={recPage} limit={records.data.meta?.limit ?? 20} total={records.data.meta?.total ?? 0} onPage={setRecPage} />
+            </div>
+          </>
+        )}
+        {recError && <p className="mt-2 text-sm text-red-600">{recError}</p>}
+      </Card>
+
+      {editingRecord ? (
+        <Modal title={`Edit record — roll ${editingRecord.roll} (${editingRecord.examId})`} onClose={() => setEditingRecord(null)}>
+          <div className="space-y-4">
+            {recError ? <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">{recError}</div> : null}
+            <Input label="Name" value={recForm.name} onChange={(v) => setRecForm({ ...recForm, name: v })} />
+            <Input label="Registration no" value={recForm.registrationNo} onChange={(v) => setRecForm({ ...recForm, registrationNo: v })} />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Input label="CGPA" type="number" value={recForm.cgpa} onChange={(v) => setRecForm({ ...recForm, cgpa: v })} />
+              <Input label="GPA" type="number" value={recForm.gpa} onChange={(v) => setRecForm({ ...recForm, gpa: v })} />
+              <Input label="Exam semester" type="number" value={recForm.examSemester} onChange={(v) => setRecForm({ ...recForm, examSemester: v })} />
+            </div>
+            <Input label="Status (pass / fail / referred, empty to clear)" value={recForm.status} onChange={(v) => setRecForm({ ...recForm, status: v })} />
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setEditingRecord(null)}>Cancel</Button>
+              <Button onClick={submitRecordEdit} disabled={recUpdateMut.isPending}>Save changes</Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

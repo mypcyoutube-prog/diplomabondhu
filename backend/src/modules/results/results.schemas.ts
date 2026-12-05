@@ -55,3 +55,29 @@ export const importBodySchema = z.object({
 });
 
 export type ImportBody = z.infer<typeof importBodySchema>;
+
+export const recordIdParamSchema = z.object({
+  id: z.string().regex(/^[a-f0-9]{24}$/, 'Invalid record id')
+});
+
+export type RecordIdParam = z.infer<typeof recordIdParamSchema>;
+
+export const adminRecordsQuerySchema = z.object({
+  examId: z.string().trim().min(1).max(120).optional(),
+  roll: z.string().trim().min(1).max(60).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20)
+});
+
+export type AdminRecordsQuery = z.infer<typeof adminRecordsQuerySchema>;
+
+export const adminRecordUpdateSchema = z.object({
+  name: z.string().trim().max(200).nullable().optional(),
+  registrationNo: z.string().trim().max(60).nullable().optional(),
+  cgpa: z.number().min(0).max(4).nullable().optional(),
+  gpa: z.number().min(0).max(4).nullable().optional(),
+  status: z.string().trim().max(40).nullable().optional(),
+  examSemester: z.number().int().min(1).max(12).nullable().optional()
+});
+
+export type AdminRecordUpdate = z.infer<typeof adminRecordUpdateSchema>;

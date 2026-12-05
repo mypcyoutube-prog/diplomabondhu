@@ -392,3 +392,123 @@ export async function auditResultImport(
     ip
   });
 }
+
+export interface AdminResultRecord {
+  _id: string;
+  examId: string;
+  roll: string;
+  name: string | null;
+  registrationNo: string | null;
+  gpa: number | null;
+  cgpa: number | null;
+  status: string | null;
+  examSemester: number | null;
+  institute: string | null;
+  metaTitle: string | null;
+}
+
+function toAdminRecord(doc: Record<string, unknown>): AdminResultRecord {
+  const meta = (doc.meta ?? {}) as Record<string, unknown>;
+  return {
+    _id: String(doc._id),
+    examId: String(doc.examId ?? ''),
+    roll: String(doc.roll ?? ''),
+    name: typeof doc.name === 'string' ? doc.name : null,
+    registrationNo: typeof doc.registrationNo === 'string' ? doc.registrationNo : null,
+    gpa: typeof doc.gpa === 'number' ? doc.gpa : null,
+    cgpa: typeof doc.cgpa === 'number' ? doc.cgpa : null,
+    status: typeof doc.status === 'string' ? doc.status : null,
+    examSemester: typeof doc.examSemester === 'number' ? doc.examSemester : null,
+    institute: typeof doc.institute === 'string' ? doc.institute : null,
+    metaTitle: typeof meta.title === 'string' ? meta.title : null
+  };
+}
+
+export async function adminListRecords(
+  env: Env,
+  opts: { examId?: string; roll?: string; page: number; limit: number }
+): Promise<{ items: AdminResultRecord[]; meta: { page: number; limit: number; total: number } }> {
+  const filter: Record<string, unknown> = {};
+  if (opts.examId) filter.examId = opts.examId;
+  if (opts.roll) filter.roll = opts.roll;
+  const db = resultsDb(env);
+  const total = await db.collection('records').countDocuments(filter);
+  const docs = await db
+    .collection('records')
+    .find(filter)
+    .sort({ _id: -1 })
+    .skip((opts.page - 1) * opts.limit)
+    .limit(opts.limit)
+    .toArray();
+  return {
+    items: docs.map((d) => toAdminRecord(d as unknown as Record<string, unknown>)),
+    meta: { page: opts.page, limit: opts.limit, total }
+  };
+}
+
+export async function adminUpdateRecord(
+  env: Env,
+  recordId: string,
+  patch: Record<string, unknown>,
+  actorId: string,
+  ip?: string
+): Promise<AdminResultRecord> {
+  const db = resultsDb(env);
+  const before = await db.collection('records').findOne({ _id: new mongoose.Types.ObjectId(recordId) });
+  if (!before) throw notFound('Result record not found');
+  const updated = await db
+    .collection('records')
+    .findOneAndUpdate(
+      { _id: new mongoose.Types.ObjectId(recordId) },
+      { $set: patch },
+      { returnDocument: 'after' }
+    );
+  if (!updated) throw notFound('Result record not found');
+  await writeAudit({
+    actorId,
+    action: 'results.record.updated',
+    targetType: 'result_record',
+    targetId: recordId,
+    before: {
+      name: before.name ?? null,
+      registrationNo: before.registrationNo ?? null,
+      cgpa: before.cgpa ?? null,
+      gpa: before.gpa ?? null,
+      status: before.status ?? null,
+      examSemester: before.examSemester ?? null
+    },
+    after: patch,
+    ip
+  });
+  return toAdminRecord(updated as unknown as Record<string, unknown>);
+}
+
+export async function adminDeleteRecord(
+  env: Env,
+  recordId: string,
+  actorId: string,
+  ip?: string
+): Promise<{ deleted: true }> {
+  const db = resultsDb(env);
+  const removed = await db
+    .collection('records')
+    .findOneAndDelete({ _id: new mongoose.Types.ObjectId(recordId) });
+  if (!removed) throw notFound('Result record not found');
+  await db
+    .collection('exams')
+    .updateOne({ examId: String(removed.examId ?? '') }, { $inc: { recordCount: -1 } });
+  await writeAudit({
+    actorId,
+    action: 'results.record.deleted',
+    targetType: 'result_record',
+    targetId: recordId,
+    before: {
+      examId: removed.examId ?? null,
+      roll: removed.roll ?? null,
+      name: removed.name ?? null,
+      cgpa: removed.cgpa ?? null
+    },
+    ip
+  });
+  return { deleted: true };
+}

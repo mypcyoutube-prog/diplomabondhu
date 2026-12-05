@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useApiMutation, useApiQuery, buildQuery } from '../api/hooks';
-import { api } from '../api/client';
+import { api, apiRaw } from '../api/client';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, Modal, PageHeader, Pagination, Select, Spinner, Table } from '../components/ui';
 
 interface Material {
@@ -56,6 +56,29 @@ export function MaterialsPage() {
   const [editing, setEditing] = useState<Material | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadedFile, setUploadedFile] = useState<string | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+
+  async function handlePdfUpload(file: File) {
+    setFormError(null);
+    setUploading(true);
+    setUploadedFile(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const json = await apiRaw<{ success: boolean; data: { fileId: string; fileUrl: string; fileName: string; sizeBytes: number } }>(
+        `/materials/admin/materials/upload?filename=${encodeURIComponent(file.name)}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: buffer }
+      );
+      setForm((f) => ({ ...f, fileUrl: json.data.fileUrl }));
+      setUploadedFile(`${json.data.fileName} (${Math.round(json.data.sizeBytes / 1024)} KB)`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'PDF upload failed');
+    } finally {
+      setUploading(false);
+      if (pdfInputRef.current) pdfInputRef.current.value = '';
+    }
+  }
 
   const [form, setForm] = useState({
     type: 'book', title: '', titleBn: '', description: '', fileUrl: '', externalUrl: '',
@@ -233,7 +256,22 @@ export function MaterialsPage() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal dark:border-navy-700 dark:bg-navy-700 dark:text-white"
               />
             </label>
-            <Input label="File URL (uploaded PDF)" value={form.fileUrl} onChange={(v) => setForm({ ...form, fileUrl: v })} placeholder="https://cdn.example.com/file.pdf" />
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input label="File URL (Drive/direct link, or upload a PDF)" value={form.fileUrl} onChange={(v) => setForm({ ...form, fileUrl: v })} placeholder="https://… or /materials/files/…" />
+              </div>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) void handlePdfUpload(f); }}
+              />
+              <Button variant="secondary" onClick={() => pdfInputRef.current?.click()} disabled={uploading}>
+                {uploading ? 'Uploading…' : 'Upload PDF'}
+              </Button>
+            </div>
+            {uploadedFile ? <p className="text-xs font-medium text-emerald-600">Uploaded: {uploadedFile}</p> : null}
             <Input label="External URL" value={form.externalUrl} onChange={(v) => setForm({ ...form, externalUrl: v })} placeholder="https://…" />
             <Input label="Exam year (past questions)" type="number" value={form.examYear} onChange={(v) => setForm({ ...form, examYear: v })} />
             <Input label="Thumbnail URL" value={form.thumbnailUrl} onChange={(v) => setForm({ ...form, thumbnailUrl: v })} placeholder="https://…/cover.jpg" />
