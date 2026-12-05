@@ -107,7 +107,7 @@ function statusTone(status: string): 'green' | 'amber' | 'slate' {
 }
 
 function ContentListTab({ category }: { category: 'quick_access' | 'study_resources' }) {
-  const base = category === 'quick_access' ? '/home/quick-access' : '/home/study-resources';
+  const base = category === 'quick_access' ? '/admin/home/quick-access' : '/admin/home/study-resources';
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
@@ -332,7 +332,7 @@ function ContentListTab({ category }: { category: 'quick_access' | 'study_resour
 }
 
 function SectionsTab() {
-  const list = useApiQuery<{ items: SectionConfig[] }>(['home', 'configuration'], '/home/configuration');
+  const list = useApiQuery<{ items: SectionConfig[] }>(['home', 'configuration'], '/admin/home/configuration');
   const [actionError, setActionError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
@@ -340,9 +340,9 @@ function SectionsTab() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const invalidate = [['home', 'configuration']];
-  const upsertMut = useApiMutation((body: unknown) => api('/home/configuration', { method: 'POST', body }), invalidate);
-  const updateMut = useApiMutation((vars: { id: string; body: unknown }) => api(`/home/configuration/${vars.id}`, { method: 'PUT', body: vars.body }), invalidate);
-  const deleteMut = useApiMutation((id: string) => api(`/home/configuration/${id}`, { method: 'DELETE' }), invalidate);
+  const upsertMut = useApiMutation((body: unknown) => api('/admin/home/configuration', { method: 'POST', body }), invalidate);
+  const updateMut = useApiMutation((vars: { id: string; body: unknown }) => api(`/admin/home/configuration/${vars.id}`, { method: 'PUT', body: vars.body }), invalidate);
+  const deleteMut = useApiMutation((id: string) => api(`/admin/home/configuration/${id}`, { method: 'DELETE' }), invalidate);
 
   const openNew = () => { setEditId(null); setForm({ key: '', visible: true, displayOrder: '0', maxItems: '10' }); setFormError(null); setShowForm(true); };
   const openEdit = (cfg: SectionConfig) => {
@@ -417,7 +417,7 @@ function SectionsTab() {
 }
 
 function WelcomeTab() {
-  const list = useApiQuery<Welcome>(['home', 'welcome'], '/home/welcome');
+  const list = useApiQuery<Welcome>(['home', 'welcome'], '/admin/home/welcome');
   const [messageEn, setMessageEn] = useState('');
   const [messageBn, setMessageBn] = useState('');
   const [visible, setVisible] = useState(true);
@@ -425,7 +425,7 @@ function WelcomeTab() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  const saveMut = useApiMutation((body: unknown) => api('/home/welcome', { method: 'PUT', body }), [['home', 'welcome'], ['home', 'content']]);
+  const saveMut = useApiMutation((body: unknown) => api('/admin/home/welcome', { method: 'PUT', body }), [['home', 'welcome'], ['home', 'content']]);
 
   if (list.data?.data && !loaded) {
     setMessageEn(list.data.data.messageEn ?? '');

@@ -99,9 +99,9 @@ export function HomeImportExportTab() {
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [rollbackReport, setRollbackReport] = useState<ImportReport | null>(null);
 
-  const previewMut = useApiMutation((body: unknown) => api<{ preview: { summary: PreviewSummary; items: PreviewItemResult[] }; token: string }>('/home/import/preview', { method: 'POST', body }), []);
-  const confirmMut = useApiMutation((token: string) => api<{ status: string; batchId: string; report?: ImportReport }>('/home/import/confirm', { method: 'POST', body: { token } }), [['home', 'quick_access'], ['home', 'study_resources'], ['home', 'configuration'], ['home', 'import-history']]);
-  const rollbackMut = useApiMutation((batchId: string) => api<ImportReport>(`/home/import/rollback/${batchId}`, { method: 'POST' }), [['home', 'quick_access'], ['home', 'study_resources'], ['home', 'configuration'], ['home', 'import-history']]);
+  const previewMut = useApiMutation((body: unknown) => api<{ preview: { summary: PreviewSummary; items: PreviewItemResult[] }; token: string }>('/admin/home/import/preview', { method: 'POST', body }), []);
+  const confirmMut = useApiMutation((token: string) => api<{ status: string; batchId: string; report?: ImportReport }>('/admin/home/import/confirm', { method: 'POST', body: { token } }), [['home', 'quick_access'], ['home', 'study_resources'], ['home', 'configuration'], ['home', 'import-history']]);
+  const rollbackMut = useApiMutation((batchId: string) => api<ImportReport>(`/admin/home/import/rollback/${batchId}`, { method: 'POST' }), [['home', 'quick_access'], ['home', 'study_resources'], ['home', 'configuration'], ['home', 'import-history']]);
 
   const runPreview = () => {
     setParseError(null);
@@ -149,7 +149,7 @@ export function HomeImportExportTab() {
   const runExport = async () => {
     setExported(null);
     try {
-      const { data } = await api<{ category: string; count: number; items: unknown[] }>(`/home/import/export?category=${category}`);
+      const { data } = await api<{ category: string; count: number; items: unknown[] }>(`/admin/home/import/export?category=${category}`);
       const blob = new Blob([JSON.stringify({ category: data.category, items: data.items }, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -298,12 +298,12 @@ export function HomeHistoryTab() {
   const [detail, setDetail] = useState<HistoryItem | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  const list = useApiQuery<{ items: HistoryItem[]; meta?: ListMeta }>(['home', 'import-history', page], `/home/import/history${buildQuery({ page, limit: 20 })}`);
+  const list = useApiQuery<{ items: HistoryItem[]; meta?: ListMeta }>(['home', 'import-history', page], `/admin/home/import/history${buildQuery({ page, limit: 20 })}`);
 
   const openDetail = async (batchId: string) => {
     setDetailError(null);
     try {
-      const { data } = await api<HistoryItem>(`/home/import/history/${batchId}`);
+      const { data } = await api<HistoryItem>(`/admin/home/import/history/${batchId}`);
       setDetail(data);
     } catch (e) {
       setDetail(null);
@@ -369,11 +369,11 @@ interface RecoveryToken {
 }
 
 export function HomeRecoveryTab() {
-  const list = useApiQuery<{ stuckProcessing: RecoveryToken[]; recoveryRequired: RecoveryToken[] }>(['home', 'recovery'], '/home/recovery');
+  const list = useApiQuery<{ stuckProcessing: RecoveryToken[]; recoveryRequired: RecoveryToken[] }>(['home', 'recovery'], '/admin/home/recovery');
   const [actionError, setActionError] = useState<string | null>(null);
   const [resolved, setResolved] = useState<ImportReport | null>(null);
 
-  const resolveMut = useApiMutation((batchId: string) => api<ImportReport>(`/home/recovery/${batchId}/resolve`, { method: 'POST' }), [['home', 'recovery'], ['home', 'import-history']]);
+  const resolveMut = useApiMutation((batchId: string) => api<ImportReport>(`/admin/home/recovery/${batchId}/resolve`, { method: 'POST' }), [['home', 'recovery'], ['home', 'import-history']]);
 
   const resolve = (batchId: string) => {
     setActionError(null);

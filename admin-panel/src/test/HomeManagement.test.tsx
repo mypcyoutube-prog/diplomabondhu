@@ -11,13 +11,13 @@ function jsonResponse(body: unknown, status = 200) {
 
 function mockFetchByRoute() {
   return vi.fn((url: string, init?: { method?: string; body?: string }) => {
-    if (url.includes('/home/quick-access') && (!init?.method || init.method === 'GET')) {
+    if (url.includes('/admin/home/quick-access') && (!init?.method || init.method === 'GET')) {
       return Promise.resolve(jsonResponse({
         success: true,
         data: { items: [{ _id: 'q1', slug: 'quick-study', titleEn: 'Study', titleBn: 'স্টাডি', icon: 'menu_book_rounded', route: '/library', bgColor: '#E0F2F1', fgColor: '#00897B', displayOrder: 1, status: 'published', visibility: true, archived: false }], meta: { page: 1, limit: 20, total: 1 } }
       }));
     }
-    if (url.includes('/home/import/preview')) {
+    if (url.includes('/admin/home/import/preview')) {
       return Promise.resolve(jsonResponse({
         success: true,
         data: {
@@ -26,22 +26,22 @@ function mockFetchByRoute() {
         }
       }));
     }
-    if (url.includes('/home/import/confirm')) {
+    if (url.includes('/admin/home/import/confirm')) {
       return Promise.resolve(jsonResponse({
         success: true,
         data: { status: 'completed', batchId: '6b0a63802a846306cb95995c', report: { created: 1, updated: 0, skipped: 0, failed: 0 } }
       }));
     }
-    if (url.includes('/home/configuration')) {
+    if (url.includes('/admin/home/configuration')) {
       return Promise.resolve(jsonResponse({ success: true, data: { items: [] } }));
     }
-    if (url.includes('/home/welcome')) {
+    if (url.includes('/admin/home/welcome')) {
       return Promise.resolve(jsonResponse({ success: true, data: { messageEn: '', messageBn: '', visible: true } }));
     }
-    if (url.includes('/home/import/history')) {
+    if (url.includes('/admin/home/import/history')) {
       return Promise.resolve(jsonResponse({ success: true, data: { items: [] } }));
     }
-    if (url.includes('/home/recovery')) {
+    if (url.includes('/admin/home/recovery')) {
       return Promise.resolve(jsonResponse({ success: true, data: { stuckProcessing: [], recoveryRequired: [] } }));
     }
     return Promise.resolve(jsonResponse({ success: false, error: { code: 'NOT_FOUND', message: `Unhandled ${url}` } }, 404));
@@ -105,8 +105,8 @@ describe('HomeManagement page', () => {
     expect(await screen.findByText(/Import completed/i)).toBeInTheDocument();
     expect(screen.getByText('6b0a63802a846306cb95995c')).toBeInTheDocument();
 
-    const previewCalls = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/home/import/preview'));
-    const confirmCalls = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/home/import/confirm'));
+    const previewCalls = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/admin/home/import/preview'));
+    const confirmCalls = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/admin/home/import/confirm'));
     expect(previewCalls).toHaveLength(1);
     expect(confirmCalls).toHaveLength(1);
   });
