@@ -5,6 +5,7 @@ import { requireAuth } from '../../middlewares/auth';
 import { requirePermission } from '../../middlewares/rbac';
 import { validate } from '../../middlewares/validate';
 import { ok, fail } from '../../core/response';
+import { serviceUnavailable } from '../../core/errors';
 import { PERMISSIONS } from '../../core/permissions';
 import * as svc from './results.service';
 import { adminRecordUpdateSchema, adminRecordsQuerySchema, checkQuerySchema, driveFolderBodySchema, driveKeyBodySchema, historyQuerySchema, importBodySchema, jobIdParamSchema, parseUrlBodySchema, recordIdParamSchema, type AdminRecordUpdate, type AdminRecordsQuery, type CheckQuery, type DriveFolderBody, type DriveKeyBody, type HistoryQuery, type ImportBody, type JobIdParam, type ParseUrlBody, type RecordIdParam } from './results.schemas';
@@ -22,10 +23,17 @@ const checkRateLimit = rateLimit({
 });
 
 async function proxyJson(env: Env, path: string, init: RequestInit): Promise<{ status: number; body: string }> {
-  const res = await fetch(`${env.RESULT_SERVICE_URL}${path}`, {
-    ...init,
-    headers: { ...init.headers, authorization: `Bearer ${env.RESULT_SERVICE_TOKEN}` }
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${env.RESULT_SERVICE_URL}${path}`, {
+      ...init,
+      headers: { ...init.headers, authorization: `Bearer ${env.RESULT_SERVICE_TOKEN}` }
+    });
+  } catch {
+    // Network/DNS failure reaching the external result service must be a clean
+    // 503 (shown as a friendly message), not an unhandled 500.
+    throw serviceUnavailable('Result service is not reachable. Start the result service or remove RESULT_SERVICE_URL from .env.');
+  }
   return { status: res.status, body: await res.text() };
 }
 

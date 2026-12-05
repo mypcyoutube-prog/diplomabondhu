@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app';
+import { signAccessToken } from '../middlewares/auth';
 import { clearDb, startMongo, stopMongo, testEnv } from './setup';
 import { User } from '../models/user.model';
 import { RefreshToken } from '../models/refresh-token.model';
@@ -124,6 +125,16 @@ describe('protected routes and session management', () => {
     const res = await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(200);
     expect(res.body.data.user.email).toBe(validRegistration.email);
+  });
+
+  it('returns 401 (not 500) for an expired access token so clients can refresh and retry', async () => {
+    const reg = await request(app).post('/api/v1/auth/register').send(validRegistration);
+    const userId: string = reg.body.data.user.id;
+    const expired = signAccessToken(userId, 'student', testEnv.JWT_ACCESS_SECRET, '1ms');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const res = await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${expired}`);
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('UNAUTHENTICATED');
   });
 
   it('rejects tampered JWT', async () => {

@@ -43,7 +43,12 @@ export function requireAuth(secret: string) {
       req.auth = { id: payload.sub, role: payload.role };
       next();
     } catch (err) {
-      next(err instanceof Error && err.name === 'JsonWebTokenError' ? unauthenticated('Invalid token') : err);
+      // Expired/invalid tokens must come back as 401 (not 500) so API clients
+      // can refresh and retry. TokenExpiredError extends JsonWebTokenError,
+      // so the expired check must come first.
+      if (err instanceof jwt.TokenExpiredError) return next(unauthenticated('Token expired'));
+      if (err instanceof jwt.JsonWebTokenError) return next(unauthenticated('Invalid token'));
+      next(err);
     }
   };
 }
