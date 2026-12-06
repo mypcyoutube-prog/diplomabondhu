@@ -1,7 +1,0 @@
-pyproject.toml
-pyclipper/__init__.py
-pyclipper.egg-info/PKG-INFO
-pyclipper.egg-info/SOURCES.txt
-pyclipper.egg-info/dependency_links.txt
-pyclipper.egg-info/requires.txt
-pyclipper.egg-info/top_level.txt
