@@ -212,10 +212,10 @@ export async function updateImportJobProgress(
     newItems?: number;
     duplicateItems?: number;
     failedItems?: number;
-    cursor?: string;
-    error?: string;
-    startedAt?: Date;
-    finishedAt?: Date;
+    cursor?: string | null;
+    error?: string | null;
+    startedAt?: Date | null;
+    finishedAt?: Date | null;
   }
 ): Promise<IBtebImportJob> {
   const doc = await BtebImportJob.findById(id);

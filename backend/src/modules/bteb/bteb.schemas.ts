@@ -131,10 +131,12 @@ export const importJobProgressSchema = z.object({
   newItems: z.number().int().min(0).optional(),
   duplicateItems: z.number().int().min(0).optional(),
   failedItems: z.number().int().min(0).optional(),
-  cursor: z.string().trim().max(1000).optional(),
-  error: z.string().trim().max(2000).optional(),
-  startedAt: z.coerce.date().optional(),
-  finishedAt: z.coerce.date().optional()
+  cursor: z.string().trim().max(1000).nullish(),
+  // The live Python importer sends error/finishedAt as null when a run starts
+  // (to clear stale values) — null must be accepted, not rejected with 400.
+  error: z.string().trim().max(2000).nullish(),
+  startedAt: z.coerce.date().nullish(),
+  finishedAt: z.coerce.date().nullish()
 });
 
 export const processingErrorIngestSchema = z.object({

@@ -13,16 +13,16 @@ export interface IBtebImportJob extends mongoose.Document {
   newItems?: number;
   duplicateItems?: number;
   failedItems?: number;
-  cursor?: string;
+  cursor?: string | null;
   filters: {
     curriculumSlug?: string;
     examYear?: number;
     semester?: number;
     sourceId?: mongoose.Types.ObjectId;
   };
-  startedAt?: Date;
-  finishedAt?: Date;
-  error?: string;
+  startedAt?: Date | null;
+  finishedAt?: Date | null;
+  error?: string | null;
   triggeredBy: 'admin' | 'manual';
   createdBy?: mongoose.Types.ObjectId;
 }

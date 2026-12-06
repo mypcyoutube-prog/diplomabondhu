@@ -73,6 +73,25 @@ describe('BTEB import engine endpoints (Phase C)', () => {
     expect(stale.status).toBe(409);
   });
 
+  it('accepts null error/finishedAt exactly as the live Python importer sends on run start', async () => {
+    // Regression: the live importer sends { status: 'running', startedAt, error: null,
+    // finishedAt: null } — null must clear stale values, not fail validation with 400.
+    const jobId = await createJob();
+    const running = await request(app)
+      .post(`/api/v1/bteb/ingest/import-job/${jobId}/progress`).set(auth())
+      .send({ status: 'running', startedAt: new Date().toISOString(), error: null, finishedAt: null });
+    expect(running.status).toBe(200);
+    expect(running.body.data.status).toBe('running');
+    expect(running.body.data.error ?? null).toBeFalsy();
+
+    const done = await request(app)
+      .post(`/api/v1/bteb/ingest/import-job/${jobId}/progress`).set(auth())
+      .send({ status: 'completed', error: null, finishedAt: new Date().toISOString() });
+    expect(done.status).toBe(200);
+    expect(done.body.data.status).toBe('completed');
+    expect(done.body.data.error ?? null).toBeFalsy();
+  });
+
   it('processing-error ingest persists real failures with stage and context', async () => {
     const jobId = await createJob();
     const res = await request(app).post('/api/v1/bteb/ingest/processing-error').set(auth())
