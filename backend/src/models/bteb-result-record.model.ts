@@ -67,6 +67,10 @@ const schema = new Schema<IBtebResultRecord>({
 }, { timestamps: true });
 
 schema.index({ resultFileId: 1, roll: 1 }, { unique: true });
+// Roll-only lookups (student search) must not scan millions of rows — the
+// compound unique index above starts with resultFileId, so it cannot serve
+// a bare { roll } filter.
+schema.index({ roll: 1 });
 schema.index({ curriculumSlug: 1, examYear: 1, semester: 1, roll: 1 });
 schema.index({ registrationNo: 1 });
 
