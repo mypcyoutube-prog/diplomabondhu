@@ -198,6 +198,7 @@ class BtebImporter:
         resume_cursor = job.get("cursor")
         skipping = bool(resume_cursor)
 
+        reparse = bool((job.get("filters") or {}).get("reparse"))
         counts = {"itemsFound": total, "itemsNew": 0, "itemsDuplicate": 0, "failedItems": 0,
                   "recordsInserted": 0, "errors": []}
         self._progress(job_id, totalItems=total)
@@ -210,7 +211,7 @@ class BtebImporter:
                     skipping = False  # resume AFTER the cursor item
                 continue
             try:
-                self._import_one_result_pdf(job_id, notice, counts)
+                self._import_one_result_pdf(job_id, notice, counts, reparse=reparse)
             except Exception as exc:
                 counts["failedItems"] += 1
                 counts["errors"].append(f"{notice_id}: {exc}")
@@ -251,7 +252,8 @@ class BtebImporter:
         finally:
             client.close()
 
-    def _import_one_result_pdf(self, job_id: str, notice: dict[str, Any], counts: dict[str, Any]) -> None:
+    def _import_one_result_pdf(self, job_id: str, notice: dict[str, Any], counts: dict[str, Any],
+                               reparse: bool = False) -> None:
         pdf_url = notice.get("pdfUrl")
         if not pdf_url:
             raise ValueError("notice has no pdfUrl")
@@ -259,13 +261,21 @@ class BtebImporter:
         # The monitor already hashed this PDF when the notice was ingested; use
         # that hash for the dedup check first so known duplicates are never
         # downloaded again. If it turns out to be new, download and verify.
+        # With filters.reparse=true an already-known file is downloaded and
+        # re-parsed again (records upsert on {resultFileId, roll} — idempotent,
+        # never duplicates) so improved parsing can fill in missed records.
         known_hash = notice.get("pdfSha256") or None
+        result_file_id: str | None = None
+        duplicate = False
         if known_hash:
             action, result_file_id = self.ingest.ingest_result_file(
                 source_url=pdf_url, sha256=known_hash)
             if action == "duplicate":
+                if not reparse:
+                    counts["itemsDuplicate"] += 1
+                    return
                 counts["itemsDuplicate"] += 1
-                return
+                duplicate = True
 
         data = self.fetcher.download_bytes(pdf_url)
         if len(data) > self.max_pdf_bytes:
@@ -281,7 +291,8 @@ class BtebImporter:
             if action == "duplicate":
                 counts["itemsDuplicate"] += 1
                 return
-        counts["itemsNew"] += 1
+        if not duplicate:
+            counts["itemsNew"] += 1
 
         # New gazette: parse and ingest student records in batches.
         parse_result = self._parse_pdf_bytes(data)

@@ -155,7 +155,10 @@ export const importJobBodySchema = z.object({
     curriculumSlug: z.string().trim().max(100).optional(),
     examYear: z.number().int().min(2000).max(2100).optional(),
     semester: z.number().int().min(1).max(12).optional(),
-    sourceId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional()
+    sourceId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
+    // Re-parse already-imported result PDFs with the improved parser.
+    // Records upsert on {resultFileId, roll} — idempotent, never duplicates.
+    reparse: z.boolean().optional()
   }).default({})
 });
 

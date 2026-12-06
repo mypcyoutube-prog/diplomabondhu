@@ -65,6 +65,15 @@ SEGMENT_SPLIT_RE = re.compile(r"(?<=[\)\}])\s+(?=[0-9]{6,10}\s*[\(\{])")
 # Failed students appear as roll + subject list instead of a GPA:
 #   268805 { 12111 (T), 12112 (T), 12113 (T) }
 GAZETTE_PAIR_RE = re.compile(r"\b([0-9]{6,10})\s*\(\s*([0-4]\.[0-9]{2})\s*\)")
+# Trade/skill-course gazettes (e.g. National Skill Standard Basic Certificate
+# Course) print letter grades instead of a GPA: "3026058576( A+ ) 3026058577( F )".
+# Live-verified against the real 138-page skill-course gazette (4,490 pairs).
+GAZETTE_GRADE_PAIR_RE = re.compile(r"\b([0-9]{6,10})\s*\(\s*(A\+|A-|[ABCD]|F)\s*\)")
+# Skill-course gazettes group records under "Trade: 107 - Care Giving (Child & Old)"
+TRADE_RE = re.compile(r"^Trade:\s*([0-9]{1,4})\s*-\s*(.+)$")
+# Skill-course gazettes prefix the institute header with a label:
+# "Institute: 20337 - Citizen Institute (C.I), Bogura"
+LABELED_INSTITUTE_RE = re.compile(r"^Institute:\s*([0-9]{5})\s*-\s*(.+)$")
 GAZETTE_FAIL_START_RE = re.compile(r"^([0-9]{6,10})\s*\{(.*)$")
 # The gazette intro paragraphs state which block a roll belongs to. Only the
 # passed block carries GPAs; the two failed blocks list subject codes.
@@ -250,6 +259,7 @@ def _looks_like_gazette(path: str, probe_pages: int = 3) -> bool:
         for page_no in range(min(probe_pages, len(pdf))):
             text = pdf[page_no].get_textpage().get_text_bounded()
             pairs += len(GAZETTE_PAIR_RE.findall(text))
+            pairs += len(GAZETTE_GRADE_PAIR_RE.findall(text))
             if pairs >= 3:
                 return True
         return False
@@ -539,6 +549,7 @@ def _parse_pdf_gazette_text(
     institute_code: str | None = None
     institute: str | None = None
     failed_block: str = "fail"  # outcome class for non-GPA records
+    trade: dict[str, str] | None = None  # skill-course gazette current trade
 
     for page_no in range(limit):
         text = pdf[page_no].get_textpage().get_text_bounded()
@@ -555,12 +566,17 @@ def _parse_pdf_gazette_text(
             if GAZETTE_INTRO_FAIL4_RE.search(line):
                 failed_block = "refer"
                 continue
-            inst_match = INSTITUTE_RE.match(line)
+            inst_match = LABELED_INSTITUTE_RE.match(line) or INSTITUTE_RE.match(line)
             if inst_match:
                 institute_code = inst_match.group(1)
                 institute = inst_match.group(2).strip()
                 continue
-            if JUNK_LINE_RE.search(line) and not GAZETTE_PAIR_RE.search(line):
+            trade_match = TRADE_RE.match(line)
+            if trade_match:
+                trade = {"code": trade_match.group(1), "name": trade_match.group(2).strip()}
+                continue
+            if JUNK_LINE_RE.search(line) and not GAZETTE_PAIR_RE.search(line) \
+                    and not GAZETTE_GRADE_PAIR_RE.search(line):
                 continue
             # Passed pairs: several per line.
             pairs = GAZETTE_PAIR_RE.findall(line)
@@ -580,6 +596,25 @@ def _parse_pdf_gazette_text(
                 if fail_match is None:
                     continue
                 line = stripped_pairs.strip()
+            grade_pairs = GAZETTE_GRADE_PAIR_RE.findall(line)
+            if grade_pairs:
+                # Letter-grade gazettes carry no GPA — the real grade is kept
+                # on the (single) trade subject entry; F means failed.
+                for roll, grade in grade_pairs:
+                    subjects: list[dict[str, Any]] = []
+                    if trade:
+                        subjects.append({"code": trade["code"], "name": trade["name"], "grade": grade})
+                    else:
+                        subjects.append({"grade": grade})
+                    add(ParsedRecord(
+                        roll=roll,
+                        status="fail" if grade == "F" else "pass",
+                        subjects=subjects,
+                        institute_code=institute_code,
+                        institute=institute,
+                        raw={"line": line[:300]},
+                    ))
+                continue
             fail_match = GAZETTE_FAIL_START_RE.match(line)
             if fail_match:
                 roll, body = fail_match.group(1), fail_match.group(2)

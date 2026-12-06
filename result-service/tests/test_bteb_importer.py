@@ -233,12 +233,13 @@ class RecordingIngest:
 class FakeControls:
     """In-memory stand-in for the read-only job-status polling."""
 
-    def __init__(self, statuses: list[str]) -> None:
+    def __init__(self, statuses: list[str], filters: dict | None = None) -> None:
         self.statuses = list(statuses)
+        self.filters = filters or {}
 
     def get(self, job_id: str):
         return {"_id": job_id, "status": self.statuses[0], "kind": "results", "cursor": None,
-                "filters": {}}
+                "filters": self.filters}
 
     def status(self, job_id: str) -> str | None:
         return self.statuses[0] if self.statuses else "running"
@@ -304,6 +305,70 @@ def test_results_import_duplicate_pdf_skips_parsing(monkeypatch) -> None:
     assert summary["status"] == "completed"
     assert summary["itemsDuplicate"] == 1 and summary["itemsNew"] == 0
     assert ingest.record_batches == []
+
+
+GRADE_GAZETTE_LINES = [
+    "Bangladesh Technical Education Board",
+    "National Skill Standard Basic Certificate Course (360 Hours) Result July-Sep, 2026",
+    "Memo No. 57.17.0000.304.35.012.14.666(2063) Dated : 29-11-2026",
+    "Institute: 20337 - Citizen Institute (C.I), Bogura",
+    "Session: July - September",
+    "Trade: 107 - Care Giving (Child & Old)",
+    "3026058576( A+ ) 3026058577( F ) 3026058578( A+ )",
+    "Trade: 120 - Animal Rearer",
+    "3026058579( A ) 3026058580( F )",
+]
+
+
+def test_letter_grade_gazette_parsed_with_trade_and_grade(tmp_path: Path) -> None:
+    # Live-verified format: skill-course gazettes print "roll ( LETTER )"
+    # instead of "roll ( GPA )". F means failed; the trade line supplies the
+    # course code/name carried on each record's subject entry.
+    pdf = tmp_path / "grade.pdf"
+    make_text_pdf(pdf, GRADE_GAZETTE_LINES)
+    result = parse_pdf(str(pdf))
+    assert result.warnings == [], f"unexpected warnings: {result.warnings}"
+    by_roll = {r.roll: r for r in result.records}
+    assert set(by_roll) == {"3026058576", "3026058577", "3026058578", "3026058579", "3026058580"}
+
+    a_plus = by_roll["3026058576"]
+    assert a_plus.status == "pass"
+    assert a_plus.gpa is None  # no GPA exists in this format — never invented
+    assert a_plus.subjects == [{"code": "107", "name": "Care Giving (Child & Old)", "grade": "A+"}]
+
+    failed = by_roll["3026058577"]
+    assert failed.status == "fail"
+    assert failed.subjects[0]["grade"] == "F"
+
+    other_trade = by_roll["3026058579"]
+    assert other_trade.status == "pass"
+    assert other_trade.subjects[0]["code"] == "120"
+    assert other_trade.institute_code == "20337"
+
+
+def test_results_import_reparse_reprocesses_duplicate(monkeypatch, gazette_pdf_bytes: bytes) -> None:
+    # filters.reparse=true re-downloads and re-parses an already-known file so
+    # improved parsing can fill in missed records; records upsert idempotently.
+    from result_service.bteb_monitor import sha256_of
+
+    ingest = RecordingIngest(duplicate_first=True)
+    downloads = {"https://objectstorage.example.com/gazette.pdf": gazette_pdf_bytes}
+    importer = BtebImporter(ingest, fetcher=FakeFetcher({}, downloads), mongo_uri="mongodb://invalid",
+                            db_name="test")
+    notice = _notice_doc("https://objectstorage.example.com/gazette.pdf")
+    notice["pdfSha256"] = sha256_of(gazette_pdf_bytes)
+    monkeypatch.setattr(BtebImporter, "_discover_result_notices",
+                        lambda self, job: [notice])
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"], filters={"reparse": True}))
+
+    summary = importer.run_job("5e0f" + "2" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["itemsDuplicate"] == 1 and summary["itemsNew"] == 0
+    assert ingest.record_batches, "reparse must still ingest records for a known file"
+    flat = [r for batch in ingest.record_batches for r in batch]
+    assert all(r["resultFileId"] == "00000000000000000000000d" for r in flat)
 
 
 def test_results_import_download_failure_recorded_honestly(monkeypatch) -> None:

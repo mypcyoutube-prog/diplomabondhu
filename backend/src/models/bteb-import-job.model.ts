@@ -19,6 +19,7 @@ export interface IBtebImportJob extends mongoose.Document {
     examYear?: number;
     semester?: number;
     sourceId?: mongoose.Types.ObjectId;
+    reparse?: boolean;
   };
   startedAt?: Date | null;
   finishedAt?: Date | null;
@@ -40,7 +41,8 @@ const schema = new Schema<IBtebImportJob>({
     curriculumSlug: { type: String, trim: true, lowercase: true, maxlength: 100 },
     examYear: { type: Number },
     semester: { type: Number },
-    sourceId: { type: Schema.Types.ObjectId, ref: 'BtebSource' }
+    sourceId: { type: Schema.Types.ObjectId, ref: 'BtebSource' },
+    reparse: { type: Boolean, default: false }
   },
   startedAt: Date,
   finishedAt: Date,
