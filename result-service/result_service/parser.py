@@ -20,11 +20,16 @@ import pdfplumber
 # The tesseract CLI must not be invoked concurrently from several threads.
 _OCR_LOCK = threading.Lock()
 
-OCR_UNAVAILABLE_MSG = (
-    "no text layer (scanned PDF) and OCR is unavailable: install the tesseract "
-    "binary (e.g. `apt install tesseract-ocr` / Windows UB-Mannheim installer) "
-    "and run `pip install pytesseract pillow`"
+# Pure-pip OCR (RapidOCR/onnxruntime, models bundled in the wheel) — needs no
+# system binary, so a scanned PDF works after `pip install -r requirements.txt`
+# alone. Tesseract is still preferred when installed because it is faster.
+_OCR_ENGINE_MSG = (
+    "run `pip install -r requirements.txt` (RapidOCR, no system install "
+    "needed) or install the tesseract binary"
 )
+OCR_UNAVAILABLE_MSG = f"no text layer (scanned PDF) and OCR is unavailable: {_OCR_ENGINE_MSG}"
+
+_rapidocr_engine: Any = None
 
 # ASCII digits only: Python's \d also matches Bangla numerals (০-৯), which
 # appear in garbled Bangla text and must never be read as rolls/GPAs.
@@ -318,27 +323,63 @@ def _pdfium_page_text(pdf: Any, page_index: int) -> str:
 
 
 def ocr_available() -> bool:
-    """True only when both the tesseract binary and pytesseract are usable."""
+    """True when any OCR engine is usable (tesseract binary OR RapidOCR pip
+    package)."""
     try:
         import pytesseract
 
         pytesseract.get_tesseract_version()
         return True
     except Exception:
+        pass
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+
+        return True
+    except Exception:
         return False
 
 
+def _get_rapidocr_engine() -> Any:
+    """Lazily create and reuse one RapidOCR engine (model load is expensive)."""
+    global _rapidocr_engine
+    if _rapidocr_engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+
+        _rapidocr_engine = RapidOCR()
+    return _rapidocr_engine
+
+
+def _rapidocr_text(pil_image: Any) -> str:
+    """Read text from a page image with RapidOCR (pure pip, CPU)."""
+    import numpy as np
+
+    engine = _get_rapidocr_engine()
+    with _OCR_LOCK:  # the shared engine is not safe for concurrent calls
+        result, _elapse = engine(np.asarray(pil_image.convert("RGB")))
+    if not result:
+        return ""
+    return "\n".join(str(item[1]) for item in result)
+
+
 def _ocr_page_text(path: str, page_index: int) -> str:
-    """OCR one page: pdfium renders it to a bitmap, tesseract reads it.
-    Raises when OCR is not installed — callers decide how to report that."""
+    """OCR one page: pdfium renders it to a bitmap, then tesseract (if the
+    binary is installed) or RapidOCR (pure pip) reads it. Raises when no
+    engine is available — callers decide how to report that."""
     import pypdfium2 as pdfium
-    import pytesseract
 
     page = pdfium.PdfDocument(path)[page_index]
-    bitmap = page.render(scale=3)  # ~216 dpi: digits stay crisp for tesseract
+    bitmap = page.render(scale=3)  # ~216 dpi: digits stay crisp
     pil_image = bitmap.to_pil()
-    with _OCR_LOCK:
-        return pytesseract.image_to_string(pil_image) or ""
+    try:
+        import pytesseract
+
+        pytesseract.get_tesseract_version()  # raises when the binary is missing
+        with _OCR_LOCK:
+            return pytesseract.image_to_string(pil_image) or ""
+    except Exception:
+        pass
+    return _rapidocr_text(pil_image)
 
 
 def _page_text_with_fallback(

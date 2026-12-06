@@ -519,3 +519,21 @@ def test_scanned_pdf_with_ocr_extracts_records(monkeypatch, tmp_path: Path) -> N
     statuses = [s for s in ingest.file_statuses if s["id"] == rid]
     assert statuses[-1]["status"] == "processed"
     assert statuses[-1]["recordCount"] == 8
+
+
+def test_real_ocr_engine_reads_scanned_bteb_page(tmp_path: Path) -> None:
+    """Live engine test (skipped only when RapidOCR is not installed): the
+    actual OCR pipeline must recover roll+grade pairs from an image-only page
+    of the real BTEB gazette layout."""
+    import pytest
+
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+    except Exception:
+        pytest.skip("RapidOCR not installed")
+    from result_service.parser import _ocr_page_text
+
+    scanned = tmp_path / "scanned.pdf"
+    _make_image_only_pdf(scanned)
+    text = _ocr_page_text(str(scanned), 0)
+    assert "258859" in text and "4.00" in text
