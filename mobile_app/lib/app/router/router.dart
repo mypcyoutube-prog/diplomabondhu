@@ -407,6 +407,12 @@ class _ShellScaffold extends StatelessWidget {
                 activeIcon: Icons.menu_book_rounded,
                 label: l10n.studyTab,
               ),
+              tab(
+                branchIndex: 2,
+                icon: Icons.emoji_events_outlined,
+                activeIcon: Icons.emoji_events_rounded,
+                label: l10n.resultTab,
+              ),
               GestureDetector(
                 onTap: () => context.push('/community/new'),
                 child: Container(
