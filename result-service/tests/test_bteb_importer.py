@@ -528,9 +528,12 @@ def test_real_ocr_engine_reads_scanned_bteb_page(tmp_path: Path) -> None:
     import pytest
 
     try:
-        import rapidocr_onnxruntime  # noqa: F401
-    except Exception:
-        pytest.skip("RapidOCR not installed")
+        import rapidocr  # noqa: F401  (v3) — or the legacy v1 package
+    except ImportError:
+        try:
+            import rapidocr_onnxruntime  # noqa: F401
+        except Exception:
+            pytest.skip("RapidOCR not installed")
     from result_service.parser import _ocr_page_text
 
     scanned = tmp_path / "scanned.pdf"

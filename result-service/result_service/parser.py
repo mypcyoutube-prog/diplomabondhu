@@ -24,7 +24,7 @@ _OCR_LOCK = threading.Lock()
 # system binary, so a scanned PDF works after `pip install -r requirements.txt`
 # alone. Tesseract is still preferred when installed because it is faster.
 _OCR_ENGINE_MSG = (
-    "run `pip install -r requirements.txt` (RapidOCR, no system install "
+    "run `pip install rapidocr onnxruntime` (RapidOCR, no system install "
     "needed) or install the tesseract binary"
 )
 OCR_UNAVAILABLE_MSG = f"no text layer (scanned PDF) and OCR is unavailable: {_OCR_ENGINE_MSG}"
@@ -340,13 +340,21 @@ def ocr_available() -> bool:
         return False
 
 
+def _load_rapidocr() -> Any:
+    """Import RapidOCR from either package name: `rapidocr` (v3+, supports
+    current Pythons) or `rapidocr_onnxruntime` (v1, older Pythons)."""
+    try:
+        from rapidocr import RapidOCR  # type: ignore[no-redef]
+    except ImportError:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore[no-redef]
+    return RapidOCR
+
+
 def _get_rapidocr_engine() -> Any:
     """Lazily create and reuse one RapidOCR engine (model load is expensive)."""
     global _rapidocr_engine
     if _rapidocr_engine is None:
-        from rapidocr_onnxruntime import RapidOCR
-
-        _rapidocr_engine = RapidOCR()
+        _rapidocr_engine = _load_rapidocr()()
     return _rapidocr_engine
 
 
@@ -356,10 +364,19 @@ def _rapidocr_text(pil_image: Any) -> str:
 
     engine = _get_rapidocr_engine()
     with _OCR_LOCK:  # the shared engine is not safe for concurrent calls
-        result, _elapse = engine(np.asarray(pil_image.convert("RGB")))
-    if not result:
+        out = engine(np.asarray(pil_image.convert("RGB")))
+    # v1.x returns (result, elapse) with result items [box, text, score];
+    # v3.x returns a RapidOCROutput with a `txts` tuple of the same texts.
+    if isinstance(out, tuple):
+        out = out[0]
+    if out is None:
         return ""
-    return "\n".join(str(item[1]) for item in result)
+    txts = getattr(out, "txts", None)
+    if txts is not None:
+        return "\n".join(str(t) for t in txts)
+    if isinstance(out, list):
+        return "\n".join(str(item[1]) for item in out)
+    return ""
 
 
 def _ocr_page_text(path: str, page_index: int) -> str:
