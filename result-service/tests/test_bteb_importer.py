@@ -211,6 +211,7 @@ class RecordingIngest:
         self.record_batches: list[list[dict]] = []
         self.progress: list[tuple[str, dict]] = []
         self.errors: list[dict] = []
+        self.file_statuses: list[dict] = []
 
     def ingest_result_file(self, *, source_url: str, sha256: str) -> tuple[str, str]:
         if self.duplicate_first and not self.result_files:
@@ -222,6 +223,12 @@ class RecordingIngest:
     def ingest_records_bulk(self, records: list[dict]) -> dict:
         self.record_batches.append(records)
         return {"inserted": len(records), "duplicates": 0, "invalidFileRefs": 0}
+
+    def update_result_file_status(self, result_file_id: str, *, status: str,
+                                  record_count: int | None = None,
+                                  error: str | None = None) -> None:
+        self.file_statuses.append({"id": result_file_id, "status": status,
+                                   "recordCount": record_count, "error": error})
 
     def update_import_job_progress(self, job_id: str, fields: dict) -> None:
         self.progress.append((job_id, fields))
@@ -429,3 +436,86 @@ def test_run_job_rejects_running_job(monkeypatch) -> None:
     monkeypatch.setattr(bteb_importer, "_JobControls", lambda uri, db: BusyControls([]))
     with pytest.raises(ValueError, match="running"):
         importer.run_job("5e0f" + "4" * 20)
+
+# --------------------------------------------------------------------------- #
+# Result-file status honesty: pending → processing → processed | failed
+# --------------------------------------------------------------------------- #
+
+def test_results_import_reports_processed_status(monkeypatch, gazette_pdf_bytes: bytes) -> None:
+    downloads = {"https://objectstorage.example.com/gazette.pdf": gazette_pdf_bytes}
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeFetcher({}, downloads), mongo_uri="mongodb://invalid",
+                            db_name="test")
+    monkeypatch.setattr(BtebImporter, "_discover_result_notices",
+                        lambda self, job: [_notice_doc("https://objectstorage.example.com/gazette.pdf")])
+    monkeypatch.setattr(bteb_importer, "_JobControls", lambda uri, db: FakeControls(["queued"]))
+
+    summary = importer.run_job("5e0f" + "5" * 20)
+
+    assert summary["status"] == "completed"
+    rid = ingest.result_files[0]["id"]
+    statuses = [s for s in ingest.file_statuses if s["id"] == rid]
+    assert [s["status"] for s in statuses] == ["processing", "processed"], statuses
+    assert statuses[-1]["recordCount"] == 8
+    assert statuses[-1]["error"] is None
+
+
+def _make_image_only_pdf(path: Path) -> None:
+    """A scanned-looking PDF: one page that is just a bitmap, no text layer."""
+    import pypdfium2 as pdfium
+
+    text_pdf = path.with_suffix(".text.pdf")
+    make_text_pdf(text_pdf, GAZETTE_LINES)
+    page = pdfium.PdfDocument(str(text_pdf))[0]
+    pil_image = page.render(scale=2).to_pil().convert("RGB")
+    pil_image.save(str(path), "PDF", resolution=150)
+
+
+def test_scanned_pdf_without_ocr_fails_honestly(monkeypatch, tmp_path: Path) -> None:
+    scanned = tmp_path / "scanned.pdf"
+    _make_image_only_pdf(scanned)
+    downloads = {"https://objectstorage.example.com/scanned.pdf": scanned.read_bytes()}
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeFetcher({}, downloads), mongo_uri="mongodb://invalid",
+                            db_name="test")
+    monkeypatch.setattr(BtebImporter, "_discover_result_notices",
+                        lambda self, job: [_notice_doc("https://objectstorage.example.com/scanned.pdf")])
+    monkeypatch.setattr(bteb_importer, "_JobControls", lambda uri, db: FakeControls(["queued"]))
+    # OCR explicitly broken (e.g. tesseract not installed on the host).
+    def broken_ocr(path: str, page_index: int) -> str:
+        raise RuntimeError("tesseract not installed")
+    monkeypatch.setattr("result_service.parser._ocr_page_text", broken_ocr)
+
+    summary = importer.run_job("5e0f" + "6" * 20)
+
+    # Honest outcome: the job completes (the item was processed), but the file
+    # is marked failed WITH the reason — never a silent fake success.
+    rid = ingest.result_files[0]["id"]
+    statuses = [s for s in ingest.file_statuses if s["id"] == rid]
+    assert [s["status"] for s in statuses] == ["processing", "failed"], statuses
+    assert statuses[-1]["recordCount"] == 0
+    assert "OCR" in (statuses[-1]["error"] or "")
+    assert any("OCR" in (e.get("message") or "") for e in ingest.errors)
+
+
+def test_scanned_pdf_with_ocr_extracts_records(monkeypatch, tmp_path: Path) -> None:
+    scanned = tmp_path / "scanned.pdf"
+    _make_image_only_pdf(scanned)
+    downloads = {"https://objectstorage.example.com/scanned.pdf": scanned.read_bytes()}
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeFetcher({}, downloads), mongo_uri="mongodb://invalid",
+                            db_name="test")
+    monkeypatch.setattr(BtebImporter, "_discover_result_notices",
+                        lambda self, job: [_notice_doc("https://objectstorage.example.com/scanned.pdf")])
+    monkeypatch.setattr(bteb_importer, "_JobControls", lambda uri, db: FakeControls(["queued"]))
+    # OCR works: it recovers the same gazette text from the page image.
+    monkeypatch.setattr("result_service.parser._ocr_page_text",
+                        lambda path, page_index: "\n".join(GAZETTE_LINES))
+
+    summary = importer.run_job("5e0f" + "7" * 20)
+
+    assert summary["recordsInserted"] == 8
+    rid = ingest.result_files[0]["id"]
+    statuses = [s for s in ingest.file_statuses if s["id"] == rid]
+    assert statuses[-1]["status"] == "processed"
+    assert statuses[-1]["recordCount"] == 8

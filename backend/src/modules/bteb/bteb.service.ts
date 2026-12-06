@@ -128,6 +128,22 @@ export async function ingestResultFile(body: Record<string, unknown>): Promise<{
   return { action: 'created', file };
 }
 
+/** Parse-outcome status reported by the Python importer. Failures keep the
+ * offending message in `warnings` so the admin panel can show WHY a file
+ * failed (e.g. scanned PDF with no OCR) instead of a bare status flip. */
+export async function updateResultFileStatus(
+  id: string,
+  body: { status: 'processing' | 'processed' | 'failed' | 'review'; recordCount?: number; error?: string }
+): Promise<IBtebResultFile> {
+  if (!Types.ObjectId.isValid(id)) throw notFound('Result file not found');
+  const update: Record<string, unknown> = { $set: { status: body.status } };
+  if (body.recordCount !== undefined) (update.$set as Record<string, unknown>).recordCount = body.recordCount;
+  if (body.error) update.$addToSet = { warnings: body.error };
+  const file = await BtebResultFile.findOneAndUpdate({ _id: id, deletedAt: null }, update, { new: true }).lean();
+  if (!file) throw notFound('Result file not found');
+  return file as unknown as IBtebResultFile;
+}
+
 /* ---- Result records ---- */
 export interface RecordListOptions {
   page: number; limit: number; curriculumSlug?: string; examYear?: number; semester?: number;

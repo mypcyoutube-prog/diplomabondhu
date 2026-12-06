@@ -11,10 +11,20 @@ keeps unknown cells in `raw` so new formats can be tuned without data loss.
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import pdfplumber
+
+# The tesseract CLI must not be invoked concurrently from several threads.
+_OCR_LOCK = threading.Lock()
+
+OCR_UNAVAILABLE_MSG = (
+    "no text layer (scanned PDF) and OCR is unavailable: install the tesseract "
+    "binary (e.g. `apt install tesseract-ocr` / Windows UB-Mannheim installer) "
+    "and run `pip install pytesseract pillow`"
+)
 
 # ASCII digits only: Python's \d also matches Bangla numerals (০-৯), which
 # appear in garbled Bangla text and must never be read as rolls/GPAs.
@@ -273,11 +283,16 @@ def parse_pdf(
     table_page_limit: int | None = DEFAULT_TABLE_PAGE_LIMIT,
     on_page: Callable[[int, int], None] | None = None,
     on_warning: Callable[[str], None] | None = None,
+    ocr: bool = True,
 ) -> ParseResult:
     """Router: table-style PDFs go to pdfplumber, large gpa-map-style board
     sheets are parsed from fast raw text (pdfplumber hangs on 1000+-page
     files; pypdfium2 reads them in seconds), and gazette-style "roll ( GPA )"
     files go to the gazette text parser.
+
+    Pages with no text layer (scanned PDFs) fall back to OCR when tesseract
+    is installed; otherwise an explicit warning is recorded so the admin can
+    see exactly why a file produced zero records.
 
     ``on_page`` receives (pages_done, page_count) after every scanned page
     so hosts can surface live progress. ``on_warning`` receives each
@@ -286,10 +301,10 @@ def parse_pdf(
     if on_page is not None:
         on_page(0, page_count)
     if _looks_like_gazette(path):
-        return _parse_pdf_gazette_text(path, max_pages, page_count, on_page, on_warning)
+        return _parse_pdf_gazette_text(path, max_pages, page_count, on_page, on_warning, ocr)
     if table_page_limit is not None and page_count <= table_page_limit:
-        return _parse_pdf_pdfplumber(path, max_pages, on_page, on_warning)
-    return _parse_pdf_gpa_map_text(path, max_pages, page_count, on_page, on_warning)
+        return _parse_pdf_pdfplumber(path, max_pages, on_page, on_warning, ocr)
+    return _parse_pdf_gpa_map_text(path, max_pages, page_count, on_page, on_warning, ocr)
 
 
 def _pdfium_page_count(path: str) -> int:
@@ -298,11 +313,62 @@ def _pdfium_page_count(path: str) -> int:
     return len(pdfium.PdfDocument(path))
 
 
+def _pdfium_page_text(pdf: Any, page_index: int) -> str:
+    return pdf[page_index].get_textpage().get_text_bounded() or ""
+
+
+def ocr_available() -> bool:
+    """True only when both the tesseract binary and pytesseract are usable."""
+    try:
+        import pytesseract
+
+        pytesseract.get_tesseract_version()
+        return True
+    except Exception:
+        return False
+
+
+def _ocr_page_text(path: str, page_index: int) -> str:
+    """OCR one page: pdfium renders it to a bitmap, tesseract reads it.
+    Raises when OCR is not installed — callers decide how to report that."""
+    import pypdfium2 as pdfium
+    import pytesseract
+
+    page = pdfium.PdfDocument(path)[page_index]
+    bitmap = page.render(scale=3)  # ~216 dpi: digits stay crisp for tesseract
+    pil_image = bitmap.to_pil()
+    with _OCR_LOCK:
+        return pytesseract.image_to_string(pil_image) or ""
+
+
+def _page_text_with_fallback(
+    pdf: Any,
+    page_index: int,
+    path: str,
+    plumber_text: str | None = None,
+    ocr: bool = True,
+    warn: Callable[[str], None] | None = None,
+) -> str:
+    """Text for one page: pdfplumber (when the caller already opened it),
+    then the pdfium text layer, then OCR for image-only (scanned) pages."""
+    text = plumber_text if plumber_text is not None else ""
+    if not text:
+        text = _pdfium_page_text(pdf, page_index)
+    if not text and ocr:
+        try:
+            text = _ocr_page_text(path, page_index)
+        except Exception:
+            if warn is not None:
+                warn(f"page {page_index + 1}: {OCR_UNAVAILABLE_MSG}")
+    return text
+
+
 def _parse_pdf_pdfplumber(
     path: str,
     max_pages: int | None,
     on_page: Callable[[int, int], None] | None = None,
     on_warning: Callable[[str], None] | None = None,
+    ocr: bool = True,
 ) -> ParseResult:
     records: list[ParsedRecord] = []
     warnings: list[str] = []
@@ -334,7 +400,24 @@ def _parse_pdf_pdfplumber(
             if table_records == 0:
                 text = page.extract_text() or ""
                 if not text:
-                    warn(f"page {page_no}: no extractable content")
+                    # plumber sometimes finds nothing where pdfium still reads a
+                    # text layer; only a truly textless page goes to OCR.
+                    import pypdfium2 as pdfium
+
+                    text = _page_text_with_fallback(
+                        pdfium.PdfDocument(path), page_no - 1, path,
+                        plumber_text="", ocr=ocr, warn=warn)
+                if not text:
+                    warn(f"page {page_no}: {OCR_UNAVAILABLE_MSG}" if ocr else f"page {page_no}: no extractable content")
+                    continue
+                if len(GAZETTE_PAIR_RE.findall(text)) + len(GAZETTE_GRADE_PAIR_RE.findall(text)) >= 2:
+                    # A scanned gazette page OCRs into gazette grammar — feed
+                    # it through the same line parser, never the naive one.
+                    _feed_gazette_text(text, add, {
+                        "institute_code": None, "institute": None,
+                        "failed_block": "fail", "trade": None,
+                    })
+                    continue
                 for line in text.splitlines():
                     add(_parse_text_line(line))
 
@@ -418,6 +501,7 @@ def _parse_pdf_gpa_map_text(
     page_count: int,
     on_page: Callable[[int, int], None] | None = None,
     on_warning: Callable[[str], None] | None = None,
+    ocr: bool = True,
 ) -> ParseResult:
     import pypdfium2 as pdfium
 
@@ -464,7 +548,7 @@ def _parse_pdf_gpa_map_text(
         add(record)
 
     for page_no in range(limit):
-        text = pdf[page_no].get_textpage().get_text_bounded()
+        text = _page_text_with_fallback(pdf, page_no, path, ocr=ocr, warn=warn)
         pages_scanned += 1
         state["page"] = pages_scanned
         if on_page is not None:
@@ -526,6 +610,7 @@ def _parse_pdf_gazette_text(
     page_count: int,
     on_page: Callable[[int, int], None] | None = None,
     on_warning: Callable[[str], None] | None = None,
+    ocr: bool = True,
 ) -> ParseResult:
     """Parse gazette-style board result PDFs: "roll ( GPA )" pass pairs and
     "roll { subject codes }" fail lists, grouped under institute headers."""
@@ -551,87 +636,115 @@ def _parse_pdf_gazette_text(
     failed_block: str = "fail"  # outcome class for non-GPA records
     trade: dict[str, str] | None = None  # skill-course gazette current trade
 
+    def warn(reason: str, text: str | None = None) -> None:
+        msg = _warning_message(reason, None, text)
+        warnings.append(msg)
+        if on_warning is not None:
+            on_warning(msg)
+
     for page_no in range(limit):
-        text = pdf[page_no].get_textpage().get_text_bounded()
+        text = _page_text_with_fallback(pdf, page_no, path, ocr=ocr, warn=warn)
         pages_scanned += 1
         if on_page is not None:
             on_page(pages_scanned, limit)
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            if GAZETTE_INTRO_FAIL3_RE.search(line):
-                failed_block = "fail"
-                continue
-            if GAZETTE_INTRO_FAIL4_RE.search(line):
-                failed_block = "refer"
-                continue
-            inst_match = LABELED_INSTITUTE_RE.match(line) or INSTITUTE_RE.match(line)
-            if inst_match:
-                institute_code = inst_match.group(1)
-                institute = inst_match.group(2).strip()
-                continue
-            trade_match = TRADE_RE.match(line)
-            if trade_match:
-                trade = {"code": trade_match.group(1), "name": trade_match.group(2).strip()}
-                continue
-            if JUNK_LINE_RE.search(line) and not GAZETTE_PAIR_RE.search(line) \
-                    and not GAZETTE_GRADE_PAIR_RE.search(line):
-                continue
-            # Passed pairs: several per line.
-            pairs = GAZETTE_PAIR_RE.findall(line)
-            if pairs:
-                for roll, gpa in pairs:
-                    add(ParsedRecord(
-                        roll=roll,
-                        gpa=_to_float(gpa),
-                        status="pass",
-                        institute_code=institute_code,
-                        institute=institute,
-                        raw={"line": line[:300]},
-                    ))
-                # A fail record can share the tail of the same line.
-                stripped_pairs = GAZETTE_PAIR_RE.sub("", line)
-                fail_match = GAZETTE_FAIL_START_RE.match(stripped_pairs.strip())
-                if fail_match is None:
-                    continue
-                line = stripped_pairs.strip()
-            grade_pairs = GAZETTE_GRADE_PAIR_RE.findall(line)
-            if grade_pairs:
-                # Letter-grade gazettes carry no GPA — the real grade is kept
-                # on the (single) trade subject entry; F means failed.
-                for roll, grade in grade_pairs:
-                    subjects: list[dict[str, Any]] = []
-                    if trade:
-                        subjects.append({"code": trade["code"], "name": trade["name"], "grade": grade})
-                    else:
-                        subjects.append({"grade": grade})
-                    add(ParsedRecord(
-                        roll=roll,
-                        status="fail" if grade == "F" else "pass",
-                        subjects=subjects,
-                        institute_code=institute_code,
-                        institute=institute,
-                        raw={"line": line[:300]},
-                    ))
-                continue
-            fail_match = GAZETTE_FAIL_START_RE.match(line)
-            if fail_match:
-                roll, body = fail_match.group(1), fail_match.group(2)
-                subjects = [
-                    {"code": m.group(1), "type": m.group(2).upper()}
-                    for m in REF_SUBJECT_RE.finditer(body)
-                ]
+        state = {
+            "institute_code": institute_code,
+            "institute": institute,
+            "failed_block": failed_block,
+            "trade": trade,
+        }
+        _feed_gazette_text(text, add, state)
+        institute_code = state["institute_code"]
+        institute = state["institute"]
+        failed_block = state["failed_block"]
+        trade = state["trade"]
+
+    return ParseResult(records=records, pages_scanned=pages_scanned, warnings=warnings)
+
+
+def _feed_gazette_text(text: str, add: Callable[[ParsedRecord | None], None],
+                       state: dict[str, Any]) -> None:
+    """Parse one text block with the gazette line grammar, carrying the
+    block-to-block context (current institute, outcome block, trade) in
+    ``state``. Shared by the dedicated gazette parser AND the OCR fallback
+    path of the table parser (a scanned gazette page OCRs into gazette text)."""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if GAZETTE_INTRO_FAIL3_RE.search(line):
+            state["failed_block"] = "fail"
+            continue
+        if GAZETTE_INTRO_FAIL4_RE.search(line):
+            state["failed_block"] = "refer"
+            continue
+        inst_match = LABELED_INSTITUTE_RE.match(line) or INSTITUTE_RE.match(line)
+        if inst_match:
+            state["institute_code"] = inst_match.group(1)
+            state["institute"] = inst_match.group(2).strip()
+            continue
+        trade_match = TRADE_RE.match(line)
+        if trade_match:
+            state["trade"] = {"code": trade_match.group(1), "name": trade_match.group(2).strip()}
+            continue
+        institute_code = state["institute_code"]
+        institute = state["institute"]
+        if JUNK_LINE_RE.search(line) and not GAZETTE_PAIR_RE.search(line) \
+                and not GAZETTE_GRADE_PAIR_RE.search(line):
+            continue
+        # Passed pairs: several per line.
+        pairs = GAZETTE_PAIR_RE.findall(line)
+        if pairs:
+            for roll, gpa in pairs:
                 add(ParsedRecord(
                     roll=roll,
-                    status=failed_block,
+                    gpa=_to_float(gpa),
+                    status="pass",
+                    institute_code=institute_code,
+                    institute=institute,
+                    raw={"line": line[:300]},
+                ))
+            # A fail record can share the tail of the same line.
+            stripped_pairs = GAZETTE_PAIR_RE.sub("", line)
+            fail_match = GAZETTE_FAIL_START_RE.match(stripped_pairs.strip())
+            if fail_match is None:
+                continue
+            line = stripped_pairs.strip()
+        grade_pairs = GAZETTE_GRADE_PAIR_RE.findall(line)
+        if grade_pairs:
+            # Letter-grade gazettes carry no GPA — the real grade is kept
+            # on the (single) trade subject entry; F means failed.
+            trade = state["trade"]
+            for roll, grade in grade_pairs:
+                subjects: list[dict[str, Any]] = []
+                if trade:
+                    subjects.append({"code": trade["code"], "name": trade["name"], "grade": grade})
+                else:
+                    subjects.append({"grade": grade})
+                add(ParsedRecord(
+                    roll=roll,
+                    status="fail" if grade == "F" else "pass",
                     subjects=subjects,
                     institute_code=institute_code,
                     institute=institute,
                     raw={"line": line[:300]},
                 ))
-
-    return ParseResult(records=records, pages_scanned=pages_scanned, warnings=warnings)
+            continue
+        fail_match = GAZETTE_FAIL_START_RE.match(line)
+        if fail_match:
+            roll, body = fail_match.group(1), fail_match.group(2)
+            subjects = [
+                {"code": m.group(1), "type": m.group(2).upper()}
+                for m in REF_SUBJECT_RE.finditer(body)
+            ]
+            add(ParsedRecord(
+                roll=roll,
+                status=state["failed_block"],
+                subjects=subjects,
+                institute_code=institute_code,
+                institute=institute,
+                raw={"line": line[:300]},
+            ))
 
 
 def normalize_status(status: str | None) -> str | None:

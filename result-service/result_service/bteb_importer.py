@@ -294,8 +294,31 @@ class BtebImporter:
         if not duplicate:
             counts["itemsNew"] += 1
 
+        # Real pipeline state: the file must never sit in 'pending' forever.
+        # processing → processed | failed, with the failure reason recorded.
+        if result_file_id:
+            try:
+                self.ingest.update_result_file_status(result_file_id, status="processing")
+            except Exception:
+                log.warning("failed to mark result file %s as processing", result_file_id, exc_info=True)
+
         # New gazette: parse and ingest student records in batches.
         parse_result = self._parse_pdf_bytes(data)
+
+        def _finish_status() -> None:
+            if not result_file_id:
+                return
+            try:
+                if parse_result.records:
+                    self.ingest.update_result_file_status(
+                        result_file_id, status="processed", record_count=len(parse_result.records))
+                else:
+                    reason = "; ".join(parse_result.warnings[:3]) or "parsed 0 student records"
+                    self.ingest.update_result_file_status(
+                        result_file_id, status="failed", record_count=0, error=reason)
+            except Exception:
+                log.warning("failed to report parse status for result file %s", result_file_id, exc_info=True)
+
         batch_meta = {
             "noticeId": str(notice["_id"]),
             "sourceUrl": pdf_url,
@@ -330,6 +353,9 @@ class BtebImporter:
             self.ingest.record_processing_error(
                 stage="parse", message=warning, result_file_id=result_file_id,
                 notice_id=str(notice["_id"]), import_job_id=job_id)
+        # Only after the records are actually saved (or honestly failed) does
+        # the file leave 'processing' — never a premature success report.
+        _finish_status()
 
     def _parse_pdf_bytes(self, data: bytes):
         tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)

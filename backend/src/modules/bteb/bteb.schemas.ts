@@ -88,6 +88,14 @@ export const resultFileIngestSchema = z.object({
   resultType: z.enum(['regular', 'rescrutiny', 'revised', 'other']).default('regular')
 });
 
+// The Python importer reports the outcome of parsing each result PDF so the
+// admin panel shows the real pipeline state instead of a forever-'pending' list.
+export const resultFileStatusSchema = z.object({
+  status: z.enum(['processing', 'processed', 'failed', 'review']),
+  recordCount: z.number().int().min(0).max(10_000_000).optional(),
+  error: z.string().trim().max(2000).optional()
+});
+
 export const resultRecordIngestSchema = z.object({
   resultFileId: z.string().regex(/^[0-9a-fA-F]{24}$/),
   roll: z.string().trim().min(1).max(50),

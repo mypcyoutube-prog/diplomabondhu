@@ -68,6 +68,42 @@ describe('BTEB ingest endpoints (service-token protected)', () => {
     expect(await BtebResultFile.countDocuments({})).toBe(1);
   });
 
+  it('updates result-file parse status (processing → processed | failed) with recordCount and error warnings', async () => {
+    const created = await request(app).post('/api/v1/bteb/ingest/result-file').set(auth())
+      .send({ sourceUrl: 'https://bteb.gov.bd/uploads/status.pdf', sha256: 'c'.repeat(64) });
+    const fileId = created.body.data.resultFileId as string;
+
+    const processing = await request(app).post(`/api/v1/bteb/ingest/result-file/${fileId}/status`).set(auth())
+      .send({ status: 'processing' });
+    expect(processing.status).toBe(200);
+
+    const processed = await request(app).post(`/api/v1/bteb/ingest/result-file/${fileId}/status`).set(auth())
+      .send({ status: 'processed', recordCount: 4490 });
+    expect(processed.status).toBe(200);
+    let file = await BtebResultFile.findById(fileId).lean();
+    expect(file!.status).toBe('processed');
+    expect(file!.recordCount).toBe(4490);
+
+    // A failed parse keeps its reason — the admin sees WHY, not just 'failed'.
+    const failed = await request(app).post('/api/v1/bteb/ingest/result-file').set(auth())
+      .send({ sourceUrl: 'https://bteb.gov.bd/uploads/status2.pdf', sha256: 'd'.repeat(64) });
+    const failedId = failed.body.data.resultFileId as string;
+    const failRes = await request(app).post(`/api/v1/bteb/ingest/result-file/${failedId}/status`).set(auth())
+      .send({ status: 'failed', recordCount: 0, error: 'page 1: no text layer (scanned PDF) and OCR is unavailable' });
+    expect(failRes.status).toBe(200);
+    file = await BtebResultFile.findById(failedId).lean();
+    expect(file!.status).toBe('failed');
+    expect(file!.warnings![0]).toContain('OCR');
+
+    // Unknown id → 404, invalid id → 404, invalid status → 400.
+    expect((await request(app).post(`/api/v1/bteb/ingest/result-file/${new Types.ObjectId()}/status`).set(auth())
+      .send({ status: 'processed' })).status).toBe(404);
+    expect((await request(app).post('/api/v1/bteb/ingest/result-file/notanid/status').set(auth())
+      .send({ status: 'processed' })).status).toBe(400);
+    expect((await request(app).post(`/api/v1/bteb/ingest/result-file/${fileId}/status`).set(auth())
+      .send({ status: 'not-a-status' })).status).toBe(400);
+  });
+
   it('bulk-ingests records with duplicates skipped and cross-file history preserved', async () => {
     const f1 = await request(app).post('/api/v1/bteb/ingest/result-file').set(auth())
       .send({ sourceUrl: 'https://bteb.gov.bd/uploads/r1.pdf', sha256: 'a'.repeat(64), examYear: 2026, semester: 5 });

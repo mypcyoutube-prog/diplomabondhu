@@ -316,6 +316,18 @@ class NodeIngestClient:
         data = self._post("/api/v1/bteb/ingest/records", {"records": records})
         return data if isinstance(data, dict) else {}
 
+    def update_result_file_status(self, result_file_id: str, *, status: str,
+                                  record_count: int | None = None,
+                                  error: str | None = None) -> None:
+        """Report the real parse outcome of one result PDF so the admin panel
+        never shows a stale 'pending' state."""
+        payload: dict[str, Any] = {"status": status}
+        if record_count is not None:
+            payload["recordCount"] = record_count
+        if error:
+            payload["error"] = error
+        self._post(f"/api/v1/bteb/ingest/result-file/{result_file_id}/status", payload)
+
     def update_import_job_progress(self, job_id: str, fields: dict[str, Any]) -> None:
         self._post(f"/api/v1/bteb/ingest/import-job/{job_id}/progress", fields)
 

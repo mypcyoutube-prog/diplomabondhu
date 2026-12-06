@@ -8,7 +8,8 @@ import { writeAudit } from '../../models/audit-log.model';
 import * as svc from './bteb.service';
 import {
   bulkRecordsIngestSchema, idParam, importJobProgressSchema, noticeIngestSchema,
-  processingErrorIngestSchema, resultFileIngestSchema, syncJobIngestSchema
+  processingErrorIngestSchema, resultFileIngestSchema, resultFileStatusSchema,
+  syncJobIngestSchema
 } from './bteb.schemas';
 
 /**
@@ -58,6 +59,22 @@ export function btebIngestRoutes(env: Env) {
         });
       }
       return ok(res, { action, resultFileId: String(file._id) }, action === 'created' ? 201 : 200);
+    } catch (err) { next(err); }
+  });
+
+  // Parse lifecycle reported by the Python importer: processing → processed | failed | review.
+  router.post('/result-file/:id/status', validate({ params: idParam, body: resultFileStatusSchema }), async (req, res, next) => {
+    try {
+      const body = req.body as { status: 'processing' | 'processed' | 'failed' | 'review'; recordCount?: number; error?: string };
+      const file = await svc.updateResultFileStatus((req as Request & { validatedParams?: { id: string } }).validatedParams!.id, body);
+      await writeAudit({
+        action: 'bteb.result_file.status_updated',
+        targetType: 'BtebResultFile',
+        targetId: String(file._id),
+        actorId: SYSTEM_ACTOR_ID.toString(),
+        after: { status: file.status, recordCount: file.recordCount ?? null, error: body.error ?? null }
+      });
+      return ok(res, { resultFileId: String(file._id), status: file.status });
     } catch (err) { next(err); }
   });
 
