@@ -690,13 +690,14 @@ class NoticeScheduler:
     def __init__(self, monitor: BtebMonitor, mongo_uri: str, db_name: str = "diplomabondhu",
                  min_interval_minutes: int = 15, backoff_cap_minutes: int = 24 * 60,
                  results_scan_interval_minutes: int = 360,
-                 job_runner=None) -> None:
+                 job_runner=None, results_min_year: int | None = None) -> None:
         self.monitor = monitor
         self.mongo_uri = mongo_uri
         self.db_name = db_name
         self.min_interval_minutes = min_interval_minutes
         self.backoff_cap_minutes = backoff_cap_minutes
         self.results_scan_interval_minutes = results_scan_interval_minutes
+        self.results_min_year = results_min_year
         self.job_runner = job_runner
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -743,7 +744,8 @@ class NoticeScheduler:
                 return queue_results_page_job_if_due(
                     client, self.db_name,
                     interval_minutes=self.results_scan_interval_minutes,
-                    job_runner=self.job_runner)
+                    job_runner=self.job_runner,
+                    min_year=self.results_min_year)
             finally:
                 client.close()
         except Exception:
@@ -776,7 +778,8 @@ _scheduler: NoticeScheduler | None = None
 def queue_results_page_job_if_due(client, db_name: str, *,
                                   interval_minutes: int = 360,
                                   now: datetime | None = None,
-                                  job_runner=None) -> str | None:
+                                  job_runner=None,
+                                  min_year: int | None = None) -> str | None:
     """Queue a results-page import job if none is active and the last one is
     stale. Returns the new job id, or None when nothing was queued.
 
@@ -805,7 +808,11 @@ def queue_results_page_job_if_due(client, db_name: str, *,
     doc = {
         "kind": "results", "status": "queued", "totalItems": 0,
         "processedItems": 0, "newItems": 0, "duplicateItems": 0,
-        "failedItems": 0, "filters": {"resultsPage": True},
+        "failedItems": 0,
+        # minYear (quota guard) rides along so automatic scans never pull
+        # older gazettes than the admin chose.
+        "filters": ({"resultsPage": True, "minYear": min_year}
+                    if min_year else {"resultsPage": True}),
         "triggeredBy": "cron", "createdAt": naive_now, "updatedAt": naive_now,
     }
     job_id = str(col.insert_one(doc).inserted_id)
@@ -821,14 +828,16 @@ def queue_results_page_job_if_due(client, db_name: str, *,
 def build_scheduler(mongo_uri: str, node_base_url: str, node_token: str,
                     db_name: str = "diplomabondhu",
                     results_scan_interval_minutes: int = 360,
-                    job_runner=None) -> NoticeScheduler:
+                    job_runner=None,
+                    results_min_year: int | None = None) -> NoticeScheduler:
     global _scheduler
     if _scheduler is None:
         monitor = BtebMonitor(NodeIngestClient(node_base_url, node_token))
         _scheduler = NoticeScheduler(
             monitor, mongo_uri, db_name,
             results_scan_interval_minutes=results_scan_interval_minutes,
-            job_runner=job_runner)
+            job_runner=job_runner,
+            results_min_year=results_min_year)
     return _scheduler
 
 

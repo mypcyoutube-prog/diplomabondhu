@@ -126,3 +126,16 @@ def test_naive_and_aware_timestamps_both_handled() -> None:
         client, "db", now=datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc),
         interval_minutes=360)
     assert job_id is None  # 1h < 6h interval
+
+
+def test_queue_ride_along_min_year_guard():
+    """Automatic cron jobs must carry the minYear quota guard."""
+    from result_service.bteb_monitor import queue_results_page_job_if_due
+
+    client = FakeClient()
+    job_id = queue_results_page_job_if_due(
+        client, "diplomabondhu", job_runner=None, min_year=2023)
+    assert job_id is not None
+    doc = client.db.btebimportjobs.docs[0]
+    assert doc["filters"]["resultsPage"] is True
+    assert doc["filters"]["minYear"] == 2023

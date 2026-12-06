@@ -77,10 +77,14 @@ def health():
 def _start_bteb_scheduler() -> None:
     if not BTEB_MONITOR_ENABLED or not SERVICE_TOKEN:
         return
+    # Quota guard for automatic scans: only gazettes from this exam year
+    # onwards (set RESULT_SCAN_MIN_YEAR=2023 in the environment / backend .env).
+    _min_year_raw = os.environ.get("RESULT_SCAN_MIN_YEAR", "").strip()
+    _min_year = int(_min_year_raw) if _min_year_raw.isdigit() else None
     try:
         scheduler = bteb_monitor.build_scheduler(
             MONGO_URI, NODE_API_URL, SERVICE_TOKEN, APP_DB,
-            job_runner=_auto_run_import_job)
+            job_runner=_auto_run_import_job, results_min_year=_min_year)
         scheduler.start()
     except Exception:  # monitoring must never block service startup
         import logging
