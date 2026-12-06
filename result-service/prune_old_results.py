@@ -138,11 +138,12 @@ def report(db, keep_from: int) -> None:
 def apply_delete(db, keep_from: int) -> None:
     rec = db["btebresultrecords"]
     files = db["btebresultfiles"]
-    old_ids = [f["_id"] for f in files.find(
-        {"examYear": {"$ne": None, "$lt": keep_from}}, {"_id": 1})]
-    if not old_ids:
+    old_files = list(files.find(
+        {"examYear": {"$ne": None, "$lt": keep_from}}, {"_id": 1}))
+    if not old_files:
         print(f"no result files with examYear < {keep_from} — nothing to delete")
         return
+    old_ids = [f["_id"] for f in old_files]
     before = rec.estimated_document_count()
     deleted = 0
     for i in range(0, len(old_ids), 100):
@@ -151,9 +152,29 @@ def apply_delete(db, keep_from: int) -> None:
         deleted += res.deleted_count
         print(f"  deleted chunk {i // 100 + 1}: {res.deleted_count:,} records", flush=True)
     after = rec.estimated_document_count()
-    print(f"\ndeleted {deleted:,} records from {len(old_ids)} gazettes with examYear < {keep_from}")
+    # Also drop the file registry rows for the pruned years — otherwise a
+    # fresh re-import would see them as duplicates and never bring the data
+    # back. Deleting them keeps the re-import path truly fresh.
+    removed_files = files.delete_many(
+        {"_id": {"$in": old_ids}}).deleted_count
+    print(f"\ndeleted {deleted:,} records and {removed_files} gazette registrations "
+          f"with examYear < {keep_from}")
     print(f"btebresultrecords: {before:,} -> {after:,}")
-    print("Kept the btebresultfiles registry so old years stay re-importable.")
+    print("Old years can now be freshly re-imported any time from the official page.")
+    print("Run db_usage.py next to confirm the cluster is back under the quota.")
+
+
+def wipe_all_results(db) -> None:
+    """Delete EVERY result record + gazette registration (app data stays)."""
+    rec = db["btebresultrecords"]
+    files = db["btebresultfiles"]
+    before_r, before_f = rec.estimated_document_count(), files.estimated_document_count()
+    r = rec.delete_many({})
+    f = files.delete_many({})
+    print(f"wiped ALL result data: {r.deleted_count:,}/{before_r:,} records, "
+          f"{f.deleted_count}/{before_f} gazette registrations")
+    print("Notices, curriculums, users and all other app data are untouched.")
+    print("A fresh import now re-creates everything WITH exam year metadata.")
     print("Run db_usage.py next to confirm the cluster is back under the quota.")
 
 
@@ -161,6 +182,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
                     help="actually delete (default: repair + report only)")
+    ap.add_argument("--wipe-all-results", action="store_true",
+                    help="delete ALL result records + gazette registry (backup first!)")
     ap.add_argument("--keep-from", type=int, default=2022,
                     help="delete records with examYear below this (default 2022)")
     ap.add_argument("--skip-repair", action="store_true",
@@ -178,6 +201,10 @@ def main() -> int:
     client = MongoClient(uri, serverSelectionTimeoutMS=30000)
     db = client[find_db(client)]
 
+    if args.wipe_all_results:
+        wipe_all_results(db)
+        client.close()
+        return 0
     if not args.skip_repair:
         repair_years(db, client)
     if args.apply:
