@@ -20,6 +20,7 @@ export interface IBtebImportJob extends mongoose.Document {
     semester?: number;
     sourceId?: mongoose.Types.ObjectId;
     reparse?: boolean;
+    deepScan?: boolean;
   };
   startedAt?: Date | null;
   finishedAt?: Date | null;
@@ -42,7 +43,10 @@ const schema = new Schema<IBtebImportJob>({
     examYear: { type: Number },
     semester: { type: Number },
     sourceId: { type: Schema.Types.ObjectId, ref: 'BtebSource' },
-    reparse: { type: Boolean, default: false }
+    reparse: { type: Boolean, default: false },
+    // Probe every notice PDF for gazette content (any category), not just
+    // result_notice items — real gazettes often attach to other notices.
+    deepScan: { type: Boolean, default: false }
   },
   startedAt: Date,
   finishedAt: Date,

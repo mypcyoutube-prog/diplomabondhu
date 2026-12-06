@@ -170,7 +170,10 @@ export const importJobBodySchema = z.object({
     sourceId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
     // Re-parse already-imported result PDFs with the improved parser.
     // Records upsert on {resultFileId, roll} — idempotent, never duplicates.
-    reparse: z.boolean().optional()
+    reparse: z.boolean().optional(),
+    // Probe EVERY notice PDF for gazette content (any category), not just
+    // result_notice items — real gazettes often attach to other notices.
+    deepScan: z.boolean().optional()
   }).default({})
 });
 
