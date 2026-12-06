@@ -178,12 +178,22 @@ def wipe_all_results(db) -> None:
     print("Run db_usage.py next to confirm the cluster is back under the quota.")
 
 
+def drop_result_collection(db) -> None:
+    """Drop btebresultrecords entirely — deletes its dead index space too.
+    The backend rebuilds fresh, empty indexes on its next start."""
+    db["btebresultrecords"].drop()
+    print("dropped collection btebresultrecords (documents AND indexes gone)")
+    print("Restart the backend now — it recreates fresh empty indexes on start.")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
                     help="actually delete (default: repair + report only)")
     ap.add_argument("--wipe-all-results", action="store_true",
                     help="delete ALL result records + gazette registry (backup first!)")
+    ap.add_argument("--drop-result-collection", action="store_true",
+                    help="drop btebresultrecords entirely (frees dead index space)")
     ap.add_argument("--keep-from", type=int, default=2022,
                     help="delete records with examYear below this (default 2022)")
     ap.add_argument("--skip-repair", action="store_true",
@@ -203,6 +213,10 @@ def main() -> int:
 
     if args.wipe_all_results:
         wipe_all_results(db)
+        client.close()
+        return 0
+    if args.drop_result_collection:
+        drop_result_collection(db)
         client.close()
         return 0
     if not args.skip_repair:
