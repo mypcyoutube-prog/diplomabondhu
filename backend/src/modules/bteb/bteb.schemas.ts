@@ -123,6 +123,29 @@ export const syncJobIngestSchema = z.object({
   logs: z.array(z.string().max(500)).max(200).optional()
 });
 
+/* ---- Import job progress / processing errors from the Python importer (service-token) ---- */
+export const importJobProgressSchema = z.object({
+  status: z.enum(['queued', 'running', 'paused', 'completed', 'failed']).optional(),
+  totalItems: z.number().int().min(0).optional(),
+  processedItems: z.number().int().min(0).optional(),
+  newItems: z.number().int().min(0).optional(),
+  duplicateItems: z.number().int().min(0).optional(),
+  failedItems: z.number().int().min(0).optional(),
+  cursor: z.string().trim().max(1000).optional(),
+  error: z.string().trim().max(2000).optional(),
+  startedAt: z.coerce.date().optional(),
+  finishedAt: z.coerce.date().optional()
+});
+
+export const processingErrorIngestSchema = z.object({
+  stage: z.enum(['download', 'parse', 'validation', 'ocr', 'import', 'other']),
+  message: z.string().trim().min(1).max(2000),
+  resultFileId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
+  noticeId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
+  importJobId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
+  payloadSnippet: z.string().max(4000).optional()
+});
+
 /* ---- Historical import jobs ---- */
 export const importJobBodySchema = z.object({
   kind: z.enum(['notices', 'results']),

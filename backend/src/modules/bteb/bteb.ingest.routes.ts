@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { Types } from 'mongoose';
 import type { Env } from '../../config/env';
 import { requireServiceToken } from '../../middlewares/service-token';
@@ -7,7 +7,8 @@ import { ok } from '../../core/response';
 import { writeAudit } from '../../models/audit-log.model';
 import * as svc from './bteb.service';
 import {
-  bulkRecordsIngestSchema, noticeIngestSchema, resultFileIngestSchema, syncJobIngestSchema
+  bulkRecordsIngestSchema, idParam, importJobProgressSchema, noticeIngestSchema,
+  processingErrorIngestSchema, resultFileIngestSchema, syncJobIngestSchema
 } from './bteb.schemas';
 
 /**
@@ -73,6 +74,27 @@ export function btebIngestRoutes(env: Env) {
       const body = req.body as Record<string, unknown>;
       const job = await svc.createSyncJob(body);
       return ok(res, { syncJobId: String(job._id) }, 201);
+    } catch (err) { next(err); }
+  });
+
+  // Historical import engine lifecycle: the Python importer reports progress,
+  // cursor position (resume point) and honest status transitions.
+  router.post('/import-job/:id/progress', validate({ params: idParam, body: importJobProgressSchema }), async (req, res, next) => {
+    try {
+      const body = req.body as Record<string, unknown>;
+      const job = await svc.updateImportJobProgress((req as Request & { validatedParams?: { id: string } }).validatedParams!.id, body);
+      return ok(res, {
+        importJobId: String(job._id), status: job.status,
+        processedItems: job.processedItems, totalItems: job.totalItems
+      });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/processing-error', validate({ body: processingErrorIngestSchema }), async (req, res, next) => {
+    try {
+      const body = req.body as Record<string, unknown>;
+      const error = await svc.createProcessingError(body as Parameters<typeof svc.createProcessingError>[0]);
+      return ok(res, { processingErrorId: String(error._id) }, 201);
     } catch (err) { next(err); }
   });
 

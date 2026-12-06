@@ -36,7 +36,9 @@ GPA_ENTRY_RE = re.compile(r"\bgpa([0-9]{1,2})\s*:\s*(ref|fail|[0-4]\.[0-9]{2})")
 # Final-program sheets (e.g. 8th semester, 2016 regulation) print a cumulative
 # CGPA alongside the per-semester map: "... cgpa: 3.45 ( gpa8: 4.00, ...".
 CGPA_RE = re.compile(r"\bcgpa\s*:\s*([0-4]\.[0-9]{2})")
-REF_SUBJECT_RE = re.compile(r"(?:^|[,\s])([0-9]{4,6})\(([A-Za-z]{1,2})\)")
+# Subject codes may appear as `12111(T)` or `12111 (T)` (the gazette format
+# prints a space before the parenthesis) — both mean the same thing.
+REF_SUBJECT_RE = re.compile(r"(?:^|[,\s])([0-9]{4,6})\s*\(([A-Za-z]{1,2})\)")
 INTRO_PASSED_RE = re.compile(r"passed in all subjects", re.I)
 INTRO_PROMOTED_RE = re.compile(r"promoted to\s*\n?\s*the next semester|promoted to next semester", re.I)
 INTRO_DROPPED_RE = re.compile(r"dropped out on this semester", re.I)
@@ -53,6 +55,21 @@ JUNK_LINE_RE = re.compile(r"phone|fax|e-?mail|www\.|@|memo no\.", re.I)
 # A new record can begin on the same line where the previous record's closing
 # bracket landed: "...(T) } 700209 { gpa7: ref, ..."
 SEGMENT_SPLIT_RE = re.compile(r"(?<=[\)\}])\s+(?=[0-9]{6,10}\s*[\(\{])")
+
+# Gazette ("copy of the published result") format, e.g. 8 result notices
+# attached to bteb.gov.bd notices (live-verified 2026-12): passed students
+# appear as plain roll + GPA pairs, four per line, grouped under an institute
+# header line:
+#   11077 - Greenland Fine Arts Institute ,Panchagarh
+#   258859 ( 4.00 ) 268650 ( 4.00 ) 268651 ( 4.00 ) 268654 ( 3.97 )
+# Failed students appear as roll + subject list instead of a GPA:
+#   268805 { 12111 (T), 12112 (T), 12113 (T) }
+GAZETTE_PAIR_RE = re.compile(r"\b([0-9]{6,10})\s*\(\s*([0-4]\.[0-9]{2})\s*\)")
+GAZETTE_FAIL_START_RE = re.compile(r"^([0-9]{6,10})\s*\{(.*)$")
+# The gazette intro paragraphs state which block a roll belongs to. Only the
+# passed block carries GPAs; the two failed blocks list subject codes.
+GAZETTE_INTRO_FAIL3_RE = re.compile(r"failed up to three subjects", re.I)
+GAZETTE_INTRO_FAIL4_RE = re.compile(r"failed in four or more subjects", re.I)
 
 
 # A warning line explains WHERE (page) and WHY (reason + offending text
@@ -171,6 +188,10 @@ def _parse_row(row: list[Any]) -> ParsedRecord | None:
 
 
 def _parse_text_line(line: str) -> ParsedRecord | None:
+    # Cover-page/notice lines (phones, memo ids, URLs) must never be read as
+    # student records, same rule the gpa-map text parser applies.
+    if JUNK_LINE_RE.search(line):
+        return None
     tokens = [t for t in re.split(r"\s{2,}", line) if t.strip()]
     if len(tokens) < 2:
         tokens = line.split()
@@ -219,6 +240,23 @@ def _parse_text_line(line: str) -> ParsedRecord | None:
     )
 
 
+def _looks_like_gazette(path: str, probe_pages: int = 3) -> bool:
+    """Detect the roll+GPA gazette format from the first content pages."""
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(path)
+        pairs = 0
+        for page_no in range(min(probe_pages, len(pdf))):
+            text = pdf[page_no].get_textpage().get_text_bounded()
+            pairs += len(GAZETTE_PAIR_RE.findall(text))
+            if pairs >= 3:
+                return True
+        return False
+    except Exception:
+        return False
+
+
 def parse_pdf(
     path: str,
     max_pages: int | None = None,
@@ -228,7 +266,8 @@ def parse_pdf(
 ) -> ParseResult:
     """Router: table-style PDFs go to pdfplumber, large gpa-map-style board
     sheets are parsed from fast raw text (pdfplumber hangs on 1000+-page
-    files; pypdfium2 reads them in seconds).
+    files; pypdfium2 reads them in seconds), and gazette-style "roll ( GPA )"
+    files go to the gazette text parser.
 
     ``on_page`` receives (pages_done, page_count) after every scanned page
     so hosts can surface live progress. ``on_warning`` receives each
@@ -236,6 +275,8 @@ def parse_pdf(
     page_count = _pdfium_page_count(path)
     if on_page is not None:
         on_page(0, page_count)
+    if _looks_like_gazette(path):
+        return _parse_pdf_gazette_text(path, max_pages, page_count, on_page, on_warning)
     if table_page_limit is not None and page_count <= table_page_limit:
         return _parse_pdf_pdfplumber(path, max_pages, on_page, on_warning)
     return _parse_pdf_gpa_map_text(path, max_pages, page_count, on_page, on_warning)
@@ -467,6 +508,113 @@ def _parse_pdf_gpa_map_text(
             " | ".join(b[0] for b in pending),
         )
     return ParseResult(records=records, pages_scanned=pages_scanned, warnings=warnings)
+
+
+def _parse_pdf_gazette_text(
+    path: str,
+    max_pages: int | None,
+    page_count: int,
+    on_page: Callable[[int, int], None] | None = None,
+    on_warning: Callable[[str], None] | None = None,
+) -> ParseResult:
+    """Parse gazette-style board result PDFs: "roll ( GPA )" pass pairs and
+    "roll { subject codes }" fail lists, grouped under institute headers."""
+    import pypdfium2 as pdfium
+
+    records: list[ParsedRecord] = []
+    warnings: list[str] = []
+    seen_rolls: set[str] = set()
+
+    def add(record: ParsedRecord | None) -> None:
+        if record is None or record.roll in seen_rolls:
+            return
+        seen_rolls.add(record.roll)
+        records.append(record)
+
+    limit = page_count if max_pages is None else min(max_pages, page_count)
+    pdf = pdfium.PdfDocument(path)
+    pages_scanned = 0
+    if on_page is not None:
+        on_page(0, limit)
+    institute_code: str | None = None
+    institute: str | None = None
+    failed_block: str = "fail"  # outcome class for non-GPA records
+
+    for page_no in range(limit):
+        text = pdf[page_no].get_textpage().get_text_bounded()
+        pages_scanned += 1
+        if on_page is not None:
+            on_page(pages_scanned, limit)
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if GAZETTE_INTRO_FAIL3_RE.search(line):
+                failed_block = "fail"
+                continue
+            if GAZETTE_INTRO_FAIL4_RE.search(line):
+                failed_block = "refer"
+                continue
+            inst_match = INSTITUTE_RE.match(line)
+            if inst_match:
+                institute_code = inst_match.group(1)
+                institute = inst_match.group(2).strip()
+                continue
+            if JUNK_LINE_RE.search(line) and not GAZETTE_PAIR_RE.search(line):
+                continue
+            # Passed pairs: several per line.
+            pairs = GAZETTE_PAIR_RE.findall(line)
+            if pairs:
+                for roll, gpa in pairs:
+                    add(ParsedRecord(
+                        roll=roll,
+                        gpa=_to_float(gpa),
+                        status="pass",
+                        institute_code=institute_code,
+                        institute=institute,
+                        raw={"line": line[:300]},
+                    ))
+                # A fail record can share the tail of the same line.
+                stripped_pairs = GAZETTE_PAIR_RE.sub("", line)
+                fail_match = GAZETTE_FAIL_START_RE.match(stripped_pairs.strip())
+                if fail_match is None:
+                    continue
+                line = stripped_pairs.strip()
+            fail_match = GAZETTE_FAIL_START_RE.match(line)
+            if fail_match:
+                roll, body = fail_match.group(1), fail_match.group(2)
+                subjects = [
+                    {"code": m.group(1), "type": m.group(2).upper()}
+                    for m in REF_SUBJECT_RE.finditer(body)
+                ]
+                add(ParsedRecord(
+                    roll=roll,
+                    status=failed_block,
+                    subjects=subjects,
+                    institute_code=institute_code,
+                    institute=institute,
+                    raw={"line": line[:300]},
+                ))
+
+    return ParseResult(records=records, pages_scanned=pages_scanned, warnings=warnings)
+
+
+def normalize_status(status: str | None) -> str | None:
+    """Map parser outcome labels onto the Node ingest enum
+    (pass | fail | refer | unknown). The parser keeps its richer labels
+    (referred / expelled / dropped) internally; the API contract is narrower."""
+    if status is None:
+        return None
+    mapping = {
+        "pass": "pass",
+        "fail": "fail",
+        "refer": "refer",
+        "referred": "refer",
+        "expelled": "fail",
+        "dropped": "fail",
+        "unknown": "unknown",
+    }
+    return mapping.get(status, "unknown")
 
 
 def to_batch(records: list[ParsedRecord], meta: dict[str, Any]) -> dict[str, Any]:

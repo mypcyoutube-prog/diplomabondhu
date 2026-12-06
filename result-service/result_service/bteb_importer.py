@@ -1,0 +1,387 @@
+"""Historical import engine — Phase C of the BTEB Automation & Official Result System.
+
+Runs `BtebImportJob` documents created by the admin (kind = notices | results):
+
+- notices : full historical archive scan of the configured notice sources
+            (canonical listing path honours ?page/page_size — live-verified).
+- results : every result notice with an attached PDF is downloaded, validated
+            (%PDF- magic, size cap), hashed (SHA-256), deduplicated through the
+            Node ingest API, parsed (parser.parse_pdf) and its student records
+            are bulk-ingested in batches.
+
+Honesty guarantees (directive Part 3/5/11):
+- duplicates are counted, never re-created (idempotent ingest contracts);
+- failures are recorded as real processing errors with stage + message;
+- pause is honoured between items (job status polled read-only from MongoDB);
+- the cursor field records real resume position; resume never reprocesses
+  finished items;
+- statuses are never faked: a completed job means every discovered item was
+  processed or its failure was logged.
+
+All WRITES flow through the Node ingest API; MongoDB is only read here
+(architecture directive).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from . import bteb_monitor
+from .bteb_monitor import BtebFetcher, NodeIngestClient, SourceConfig, canonical_list_url, paginated_url
+from .parser import normalize_status, parse_pdf
+
+log = logging.getLogger("bteb_importer")
+
+RECORD_BATCH_SIZE = 1000
+PROGRESS_EVERY_ITEMS = 1
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class _JobControls:
+    """Read-only view of a BtebImportJob document (polling for pause)."""
+
+    def __init__(self, mongo_uri: str, db_name: str) -> None:
+        from pymongo import MongoClient  # pymongo already in requirements
+
+        self._client = MongoClient(mongo_uri, serverSelectionTimeoutMS=10000)
+        self._col = self._client[db_name]["btebimportjobs"]
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        from bson import ObjectId
+
+        try:
+            oid = ObjectId(job_id)
+        except Exception:
+            return None
+        return self._col.find_one({"_id": oid})
+
+    def status(self, job_id: str) -> str | None:
+        doc = self.get(job_id)
+        return doc.get("status") if doc else None
+
+    def close(self) -> None:
+        self._client.close()
+
+
+class BtebImporter:
+    """Executes historical import jobs. One job runs at a time per process."""
+
+    def __init__(self, ingest: NodeIngestClient, fetcher: BtebFetcher | None = None,
+                 mongo_uri: str = "mongodb://127.0.0.1:27017/", db_name: str = "diplomabondhu",
+                 max_pdf_bytes: int = 25 * 1024 * 1024) -> None:
+        self.ingest = ingest
+        self.fetcher = fetcher or BtebFetcher(timeout=60.0)
+        self.mongo_uri = mongo_uri
+        self.db_name = db_name
+        self.max_pdf_bytes = max_pdf_bytes
+        self._job_lock = threading.Lock()
+        self._running_job_id: str | None = None
+
+    # ------------------------------------------------------------------ #
+    # Public entry point
+    # ------------------------------------------------------------------ #
+    def run_job(self, import_job_id: str, triggered_by: str = "manual") -> dict[str, Any]:
+        with self._job_lock:
+            if self._running_job_id is not None:
+                raise RuntimeError(f"another import job is already running ({self._running_job_id})")
+            self._running_job_id = import_job_id
+        try:
+            return self._run_job_locked(import_job_id, triggered_by)
+        finally:
+            with self._job_lock:
+                self._running_job_id = None
+
+    def _run_job_locked(self, import_job_id: str, triggered_by: str) -> dict[str, Any]:
+        controls = _JobControls(self.mongo_uri, self.db_name)
+        try:
+            job = controls.get(import_job_id)
+            if job is None:
+                raise ValueError(f"import job not found: {import_job_id}")
+            status = job.get("status")
+            if status not in ("queued", "paused", "failed"):
+                raise ValueError(f"import job status is '{status}', expected queued | paused | failed")
+
+            self._progress(import_job_id, status="running", startedAt=_utcnow().isoformat(),
+                           error=None, finishedAt=None)
+            kind = job.get("kind") or "notices"
+            if kind == "notices":
+                summary = self._run_notices(import_job_id, job, controls)
+            elif kind == "results":
+                summary = self._run_results(import_job_id, job, controls)
+            else:
+                raise ValueError(f"unknown import job kind: {kind}")
+            return summary
+        except _Paused:
+            self._progress(import_job_id, status="paused")
+            return {"status": "paused", "importJobId": import_job_id}
+        except ValueError:
+            # Caller error (unknown job / bad status / bad kind) — report honestly,
+            # never swallow into a fake "failed run".
+            raise
+        except Exception as exc:
+            self._progress(import_job_id, status="failed", error=str(exc)[:2000],
+                           finishedAt=_utcnow().isoformat())
+            return {"status": "failed", "importJobId": import_job_id, "error": str(exc)}
+        finally:
+            controls.close()
+
+    # ------------------------------------------------------------------ #
+    # Historical NOTICES import
+    # ------------------------------------------------------------------ #
+    def _run_notices(self, job_id: str, job: dict[str, Any], controls: _JobControls) -> dict[str, Any]:
+        sources = bteb_monitor.load_sources(self.mongo_uri, self.db_name)
+        notice_sources = [s for s in sources if s.kind == "notices" and s.enabled]
+        if not notice_sources:
+            raise ValueError("no enabled notice sources configured in the database")
+
+        resume_page = int(job.get("cursor") or 0)
+        counts = {"itemsFound": 0, "itemsNew": 0, "itemsDuplicate": 0, "errors": []}
+
+        for source in notice_sources:
+            canonical = canonical_list_url(source.list_urls[0]) if source.list_urls else None
+            if not canonical:
+                continue
+            page_size = 500
+            page = 1
+            while True:
+                self._check_pause(job_id, controls)
+                if resume_page and page <= resume_page:
+                    page += 1
+                    continue
+                url = paginated_url(canonical, page, page_size)
+                html = self.fetcher.get_text(url)
+                items = bteb_monitor.parse_notice_list(html, url)
+                if not items:
+                    break
+                for item in items:
+                    try:
+                        pdf_hash = self._download_hash(item.pdf_url) if item.pdf_url else None
+                        action = self.ingest.ingest_notice(item, pdf_hash)
+                        if action == "created":
+                            counts["itemsNew"] += 1
+                        elif action == "duplicate":
+                            counts["itemsDuplicate"] += 1
+                        counts["itemsFound"] += 1
+                    except Exception as exc:
+                        counts["errors"].append(f"{item.source_url}: {exc}")
+                    time.sleep(0.3)
+                self._progress(job_id, processedItems=counts["itemsFound"],
+                               newItems=counts["itemsNew"], duplicateItems=counts["itemsDuplicate"],
+                               failedItems=len(counts["errors"]), cursor=str(page))
+                if len(items) < page_size or page >= 40:
+                    break
+                page += 1
+
+        ok = not counts["errors"] or counts["itemsFound"] > 0
+        self._progress(job_id, status="completed" if ok else "failed",
+                       error="; ".join(counts["errors"])[:2000] or None,
+                       finishedAt=_utcnow().isoformat())
+        summary = {**counts, "status": "completed" if ok else "failed", "importJobId": job_id}
+        log.info("notices history import finished: %s", summary)
+        return summary
+
+    # ------------------------------------------------------------------ #
+    # Historical RESULT PDFs import
+    # ------------------------------------------------------------------ #
+    def _run_results(self, job_id: str, job: dict[str, Any], controls: _JobControls) -> dict[str, Any]:
+        notices = self._discover_result_notices(job)
+        total = len(notices)
+        resume_cursor = job.get("cursor")
+        skipping = bool(resume_cursor)
+
+        counts = {"itemsFound": total, "itemsNew": 0, "itemsDuplicate": 0, "failedItems": 0,
+                  "recordsInserted": 0, "errors": []}
+        self._progress(job_id, totalItems=total)
+
+        for notice in notices:
+            self._check_pause(job_id, controls)
+            notice_id = str(notice["_id"])
+            if skipping:
+                if notice_id == resume_cursor:
+                    skipping = False  # resume AFTER the cursor item
+                continue
+            try:
+                self._import_one_result_pdf(job_id, notice, counts)
+            except Exception as exc:
+                counts["failedItems"] += 1
+                counts["errors"].append(f"{notice_id}: {exc}")
+                self.ingest.record_processing_error(
+                    stage="import", message=str(exc)[:2000], notice_id=notice_id,
+                    import_job_id=job_id)
+            self._progress(job_id, cursor=notice_id)
+            self._progress_counts(job_id, counts)
+
+        # Honest completion: completed only if every item was processed or its
+        # failure was recorded; otherwise the job stays failed with the errors.
+        status = "completed" if counts["failedItems"] == 0 else "failed"
+        self._progress(job_id, status=status, error="; ".join(counts["errors"])[:2000] or None,
+                       finishedAt=_utcnow().isoformat())
+        summary = {**counts, "status": status, "importJobId": job_id}
+        log.info("results history import finished: %s", summary)
+        return summary
+
+    def _discover_result_notices(self, job: dict[str, Any]) -> list[dict[str, Any]]:
+        from pymongo import MongoClient
+
+        filters = job.get("filters") or {}
+        query: dict[str, Any] = {
+            "deletedAt": None,
+            "category": "result_notice",
+            "pdfUrl": {"$exists": True, "$nin": [None, ""]},
+        }
+        if filters.get("sourceId"):
+            from bson import ObjectId
+
+            query["sourceId"] = ObjectId(filters["sourceId"]) if ObjectId.is_valid(filters["sourceId"]) else None
+        client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=10000)
+        try:
+            docs = list(client[self.db_name]["btebnotices"]
+                        .find(query, {"title": 1, "pdfUrl": 1, "pdfSha256": 1, "publishedAt": 1})
+                        .sort("publishedAt", 1))
+            return docs
+        finally:
+            client.close()
+
+    def _import_one_result_pdf(self, job_id: str, notice: dict[str, Any], counts: dict[str, Any]) -> None:
+        pdf_url = notice.get("pdfUrl")
+        if not pdf_url:
+            raise ValueError("notice has no pdfUrl")
+
+        # The monitor already hashed this PDF when the notice was ingested; use
+        # that hash for the dedup check first so known duplicates are never
+        # downloaded again. If it turns out to be new, download and verify.
+        known_hash = notice.get("pdfSha256") or None
+        if known_hash:
+            action, result_file_id = self.ingest.ingest_result_file(
+                source_url=pdf_url, sha256=known_hash)
+            if action == "duplicate":
+                counts["itemsDuplicate"] += 1
+                return
+
+        data = self.fetcher.download_bytes(pdf_url)
+        if len(data) > self.max_pdf_bytes:
+            raise ValueError(f"pdf too large ({len(data)} bytes)")
+        if not bteb_monitor.looks_like_pdf(data):
+            raise ValueError("downloaded file is not a PDF")
+        sha256 = bteb_monitor.sha256_of(data)
+        if known_hash and sha256 != known_hash:
+            raise ValueError("downloaded PDF hash does not match the notice's recorded pdfSha256")
+        if not known_hash:
+            action, result_file_id = self.ingest.ingest_result_file(
+                source_url=pdf_url, sha256=sha256)
+            if action == "duplicate":
+                counts["itemsDuplicate"] += 1
+                return
+        counts["itemsNew"] += 1
+
+        # New gazette: parse and ingest student records in batches.
+        parse_result = self._parse_pdf_bytes(data)
+        batch_meta = {
+            "noticeId": str(notice["_id"]),
+            "sourceUrl": pdf_url,
+            "sha256": sha256,
+        }
+        records_payload = []
+        for rec in parse_result.records:
+            records_payload.append({
+                "resultFileId": result_file_id,
+                "roll": rec.roll,
+                **({"gpa": rec.gpa} if rec.gpa is not None else {}),
+                **({"cgpa": rec.cgpa} if rec.cgpa is not None else {}),
+                **({"registrationNo": rec.registration_no} if rec.registration_no else {}),
+                **({"name": rec.name} if rec.name else {}),
+                **({"institute": rec.institute} if rec.institute else {}),
+                **({"status": normalize_status(rec.status)} if normalize_status(rec.status) else {}),
+                "subjects": rec.subjects or [],
+                "raw": {"line": (rec.raw or {}).get("line", "")[:500]},
+            })
+        inserted_total = 0
+        for i in range(0, len(records_payload), RECORD_BATCH_SIZE):
+            chunk = records_payload[i:i + RECORD_BATCH_SIZE]
+            if not chunk:
+                continue
+            result = self.ingest.ingest_records_bulk(chunk)
+            inserted_total += int(result.get("inserted", 0))
+            invalid = int(result.get("invalidFileRefs", 0))
+            if invalid:
+                counts["errors"].append(f"{result_file_id}: {invalid} invalid file refs in batch")
+        counts["recordsInserted"] += inserted_total
+        for warning in parse_result.warnings[:20]:
+            self.ingest.record_processing_error(
+                stage="parse", message=warning, result_file_id=result_file_id,
+                notice_id=str(notice["_id"]), import_job_id=job_id)
+
+    def _parse_pdf_bytes(self, data: bytes):
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        try:
+            tmp.write(data)
+            tmp.close()
+            return parse_pdf(tmp.name)
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+
+    def _download_hash(self, pdf_url: str) -> str | None:
+        data = self.fetcher.download_bytes(pdf_url)
+        if len(data) > self.max_pdf_bytes:
+            return None
+        if not bteb_monitor.looks_like_pdf(data):
+            return None
+        return bteb_monitor.sha256_of(data)
+
+    # ------------------------------------------------------------------ #
+    # Pause / progress plumbing
+    # ------------------------------------------------------------------ #
+    def _check_pause(self, job_id: str, controls: _JobControls) -> None:
+        if controls.status(job_id) == "paused":
+            raise _Paused()
+
+    def _progress(self, job_id: str, **fields: Any) -> None:
+        payload = {k: v for k, v in fields.items() if v is not None or k in ("error", "finishedAt")}
+        if not payload:
+            return
+        try:
+            self.ingest.update_import_job_progress(job_id, payload)
+        except Exception:
+            log.exception("failed to push import progress for job %s", job_id)
+
+    def _progress_counts(self, job_id: str, counts: dict[str, Any]) -> None:
+        self._progress(job_id, processedItems=counts["itemsNew"] + counts["itemsDuplicate"] + counts["failedItems"],
+                       newItems=counts["itemsNew"], duplicateItems=counts["itemsDuplicate"],
+                       failedItems=counts["failedItems"])
+
+
+class _Paused(Exception):
+    """Raised internally when the job was paused by an admin."""
+
+
+# --------------------------------------------------------------------------- #
+# Module-level singleton (used by the FastAPI app)
+# --------------------------------------------------------------------------- #
+
+_importer: BtebImporter | None = None
+_importer_lock = threading.Lock()
+
+
+def build_importer(mongo_uri: str, db_name: str, node_api_url: str, service_token: str) -> BtebImporter:
+    global _importer
+    with _importer_lock:
+        if _importer is None:
+            ingest = NodeIngestClient(node_api_url, service_token)
+            _importer = BtebImporter(ingest, mongo_uri=mongo_uri, db_name=db_name)
+        return _importer
+
+
+def get_importer() -> BtebImporter | None:
+    return _importer

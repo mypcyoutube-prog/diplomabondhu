@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin
+import urllib.parse
 
 import httpx
 
@@ -303,6 +304,37 @@ class NodeIngestClient:
         })
         return str(data.get("action", "unknown"))
 
+    def ingest_result_file(self, *, source_url: str, sha256: str) -> tuple[str, str]:
+        """Register a result PDF (idempotent by sha256|sourceUrl).
+        Returns (action, resultFileId)."""
+        data = self._post("/api/v1/bteb/ingest/result-file", {
+            "sourceUrl": source_url, "sha256": sha256,
+        })
+        return str(data.get("action", "unknown")), str(data.get("resultFileId", ""))
+
+    def ingest_records_bulk(self, records: list[dict[str, Any]]) -> dict[str, Any]:
+        data = self._post("/api/v1/bteb/ingest/records", {"records": records})
+        return data if isinstance(data, dict) else {}
+
+    def update_import_job_progress(self, job_id: str, fields: dict[str, Any]) -> None:
+        self._post(f"/api/v1/bteb/ingest/import-job/{job_id}/progress", fields)
+
+    def record_processing_error(self, *, stage: str, message: str,
+                                result_file_id: str | None = None,
+                                notice_id: str | None = None,
+                                import_job_id: str | None = None) -> None:
+        payload: dict[str, Any] = {"stage": stage, "message": message}
+        if result_file_id:
+            payload["resultFileId"] = result_file_id
+        if notice_id:
+            payload["noticeId"] = notice_id
+        if import_job_id:
+            payload["importJobId"] = import_job_id
+        try:
+            self._post("/api/v1/bteb/ingest/processing-error", payload)
+        except Exception:
+            log.error("failed to record processing error", exc_info=True)
+
     def record_sync_job(self, *, kind: str, status: str, started_at: datetime,
                         finished_at: datetime | None, items_found: int = 0,
                         items_new: int = 0, items_duplicate: int = 0,
@@ -371,6 +403,32 @@ def load_sources(mongo_uri: str, db_name: str = "diplomabondhu") -> list[SourceC
         return sources
     finally:
         client.close()
+
+
+def canonical_list_url(url: str) -> str:
+    """Return the canonical listing URL for a national-portal list page.
+
+    Live-verified (2026-12): the board serves the notice table at two paths —
+    `/site/view/notices` (rendered shell) and `/pages/notices` (canonical).
+    Only the canonical path honours `?page=` / `?page_size=` query params, and
+    `page_size` may be raised (e.g. 500) to fetch the whole archive in one
+    request. History imports must use the canonical path.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    path = parsed.path.replace("/site/view/", "/pages/")
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
+def paginated_url(url: str, page: int, page_size: int | None = None) -> str:
+    """Set (or replace) the page / page_size query parameters on a URL."""
+    parsed = urllib.parse.urlsplit(url)
+    params = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query)
+              if k not in ("page", "page_size")]
+    params.append(("page", str(page)))
+    if page_size is not None:
+        params.append(("page_size", str(page_size)))
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                                    urllib.parse.urlencode(params), parsed.fragment))
 
 
 # --------------------------------------------------------------------------- #
@@ -483,6 +541,80 @@ class BtebMonitor:
         params = [(k, v) for k, v in parse_qsl(query) if k != "page"]
         params.append(("page", str(page_number + 1)))
         return f"{base}?{urlencode(params)}"
+
+    def fetch_history_items(self, list_url: str, page_size: int = 500,
+                            max_pages: int = 20) -> list[NoticeItem]:
+        """Fetch the full historical archive of a listing page.
+
+        Uses the canonical path (which honours pagination, live-verified) and
+        walks `?page=N` until a page returns fewer rows than page_size.
+        Duplicate source URLs are never emitted; a stale (repeated) page stops
+        the walk honestly instead of being counted as new data.
+        """
+        canonical = canonical_list_url(list_url)
+        all_items: list[NoticeItem] = []
+        seen_urls: set[str] = set()
+        for page in range(1, max_pages + 1):
+            url = paginated_url(canonical, page, page_size)
+            html = self.fetcher.get_text(url)
+            items = parse_notice_list(html, url)
+            fresh = [i for i in items if i.source_url not in seen_urls]
+            if not fresh:
+                break  # empty or repeated page — nothing more to collect
+            for item in fresh:
+                seen_urls.add(item.source_url)
+            all_items.extend(fresh)
+            if len(items) < page_size:
+                break
+        return all_items
+
+    def sync_source_history(self, source: SourceConfig, triggered_by: str = "manual",
+                            page_size: int = 500) -> dict[str, Any]:
+        """One full historical-archive sync of one source (idempotent).
+
+        Same honesty contract as sync_source: duplicates are counted, never
+        re-created, and a failed run records a real sync job with the error.
+        """
+        with self._lock_for(source.id):
+            return self._sync_source_history_locked(source, triggered_by, page_size)
+
+    def _sync_source_history_locked(self, source: SourceConfig, triggered_by: str,
+                                    page_size: int) -> dict[str, Any]:
+        started_at = datetime.now(timezone.utc)
+        found, new, duplicates, errors = 0, 0, 0, []
+        try:
+            for list_url in source.list_urls:
+                items = self.fetch_history_items(list_url, page_size=page_size)
+                found += len(items)
+                for item in items:
+                    try:
+                        pdf_hash = None
+                        if self.download_pdfs and item.pdf_url:
+                            pdf_hash = self._download_and_hash(item.pdf_url, errors)
+                        action = self.ingest.ingest_notice(item, pdf_hash)
+                        if action == "created":
+                            new += 1
+                        elif action == "duplicate":
+                            duplicates += 1
+                        time.sleep(0.3)  # polite rate limit towards bteb.gov.bd
+                    except Exception as exc:  # one bad item must not kill the batch
+                        errors.append(f"{item.source_url}: {exc}")
+            finished_at = datetime.now(timezone.utc)
+            status = "failed" if (errors and found == 0) else "success"
+            self.ingest.record_sync_job(
+                kind="notices", status=status, started_at=started_at, finished_at=finished_at,
+                items_found=found, items_new=new, items_duplicate=duplicates,
+                error="; ".join(errors)[:2000] or None, triggered_by=triggered_by,
+            )
+            return {"itemsFound": found, "itemsNew": new, "itemsDuplicate": duplicates,
+                    "errors": errors, "status": status}
+        except Exception as exc:
+            self.ingest.record_sync_job(
+                kind="notices", status="failed", started_at=started_at,
+                finished_at=datetime.now(timezone.utc), error=str(exc), triggered_by=triggered_by,
+            )
+            return {"itemsFound": found, "itemsNew": new, "itemsDuplicate": duplicates,
+                    "errors": [str(exc)], "status": "failed"}
 
     def _download_and_hash(self, pdf_url: str, errors: list[str]) -> str | None:
         try:

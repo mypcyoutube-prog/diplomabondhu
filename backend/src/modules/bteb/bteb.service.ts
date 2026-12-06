@@ -197,6 +197,64 @@ export async function updateImportJobStatus(id: string, status: 'running' | 'pau
   return doc.save();
 }
 
+/**
+ * Progress + lifecycle updates from the Python importer (service-token
+ * protected). The importer owns the running/paused/completed/failed
+ * transitions for the job it executes; completed jobs are frozen so a stale
+ * worker cannot rewrite history.
+ */
+export async function updateImportJobProgress(
+  id: string,
+  body: {
+    status?: 'queued' | 'running' | 'paused' | 'completed' | 'failed';
+    totalItems?: number;
+    processedItems?: number;
+    newItems?: number;
+    duplicateItems?: number;
+    failedItems?: number;
+    cursor?: string;
+    error?: string;
+    startedAt?: Date;
+    finishedAt?: Date;
+  }
+): Promise<IBtebImportJob> {
+  const doc = await BtebImportJob.findById(id);
+  if (!doc) throw notFound('Import job not found');
+  if (doc.status === 'completed') {
+    throw conflict('Job already completed');
+  }
+  if (body.status !== undefined) doc.status = body.status;
+  if (body.totalItems !== undefined) doc.totalItems = body.totalItems;
+  if (body.processedItems !== undefined) doc.processedItems = body.processedItems;
+  if (body.newItems !== undefined) doc.newItems = body.newItems;
+  if (body.duplicateItems !== undefined) doc.duplicateItems = body.duplicateItems;
+  if (body.failedItems !== undefined) doc.failedItems = body.failedItems;
+  if (body.cursor !== undefined) doc.cursor = body.cursor;
+  if (body.error !== undefined) doc.error = body.error;
+  if (body.startedAt !== undefined) doc.startedAt = body.startedAt;
+  if (body.finishedAt !== undefined) doc.finishedAt = body.finishedAt;
+  if (body.status === 'running' && !doc.startedAt) doc.startedAt = new Date();
+  return doc.save();
+}
+
+export async function createProcessingError(body: {
+  stage: 'download' | 'parse' | 'validation' | 'ocr' | 'import' | 'other';
+  message: string;
+  resultFileId?: string;
+  noticeId?: string;
+  importJobId?: string;
+  payloadSnippet?: string;
+}): Promise<IBtebProcessingError> {
+  return BtebProcessingError.create({
+    stage: body.stage,
+    message: body.message,
+    ...(body.resultFileId ? { resultFileId: new Types.ObjectId(body.resultFileId) } : {}),
+    ...(body.noticeId ? { noticeId: new Types.ObjectId(body.noticeId) } : {}),
+    ...(body.importJobId ? { importJobId: new Types.ObjectId(body.importJobId) } : {}),
+    ...(body.payloadSnippet ? { payloadSnippet: body.payloadSnippet } : {})
+  });
+}
+
 /* ---- Processing errors ---- */
 export async function listProcessingErrors(page: number, limit: number, resolved?: boolean) {
   const filter: FilterQuery<IBtebProcessingError> = {};

@@ -28,7 +28,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo import MongoClient, ASCENDING
 
 from .parser import parse_pdf, to_batch
-from . import bteb_monitor
+from . import bteb_importer, bteb_monitor
 
 BATCH_DIR = Path(os.environ.get("RESULT_BATCH_DIR", "/tmp/result-batches"))
 BATCH_DIR.mkdir(parents=True, exist_ok=True)
@@ -98,6 +98,32 @@ def sync_notices_now(_: None = Depends(require_service_token)):
     if scheduler is None:
         raise HTTPException(status_code=503, detail="BTEB monitor is not running")
     return {"triggeredBy": "manual", "results": scheduler.sync_all_once(triggered_by="manual")}
+
+
+@app.post("/import/run")
+def run_import_job(body: dict = Body(...), _: None = Depends(require_service_token)):
+    """Execute a historical import job (kind = notices | results) created by
+    the admin. Runs in a background thread and reports progress through the
+    Node ingest API (import-job/progress), honouring pause between items."""
+    if not SERVICE_TOKEN:
+        raise HTTPException(status_code=503, detail="Service token not configured")
+    job_id = str(body.get("importJobId") or "").strip()
+    if not job_id:
+        raise HTTPException(status_code=400, detail="importJobId is required")
+    try:
+        importer = bteb_importer.build_importer(MONGO_URI, APP_DB, NODE_API_URL, SERVICE_TOKEN)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"importer unavailable: {exc}")
+
+    # Reject if this process is already executing a job (honest, no queueing lie).
+    if bteb_importer.get_importer() is importer and importer._running_job_id is not None:
+        raise HTTPException(status_code=409, detail=f"import job {importer._running_job_id} is already running")
+
+    thread = threading.Thread(
+        target=importer.run_job, args=(job_id, "manual"),
+        name=f"bteb-import-{job_id}", daemon=True)
+    thread.start()
+    return {"started": True, "importJobId": job_id}
 
 
 def _run_parse(
