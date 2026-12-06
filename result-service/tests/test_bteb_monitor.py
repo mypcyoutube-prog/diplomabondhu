@@ -224,3 +224,45 @@ def test_scheduler_job_lock_prevents_concurrent_same_source_sync():
     release.set()
     thread.join(timeout=5)
     assert timings == ["start", "end", "start", "end"]
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: dict) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        import httpx
+
+        if self.status_code >= 400:
+            request = httpx.Request("POST", "http://node.invalid/x")
+            raise httpx.HTTPStatusError(
+                f"error {self.status_code}", request=request,
+                response=httpx.Response(self.status_code, request=request)
+            )
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _FlakyBackend:
+    """First POST returns a transient 500 (local Mongo strain), second succeeds."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def post(self, url: str, json: dict, headers: dict):  # noqa: A002
+        self.calls.append(url)
+        if len(self.calls) == 1:
+            return _FakeResponse(500, {"success": False})
+        return _FakeResponse(200, {"success": True, "data": {"action": "created"}})
+
+
+def test_ingest_client_retries_once_on_transient_500(monkeypatch):
+    monkeypatch.setattr("result_service.bteb_monitor.time.sleep", lambda *_: None)
+    client = NodeIngestClient("http://node.invalid", "t")
+    flaky = _FlakyBackend()
+    client._client = flaky  # type: ignore[assignment]
+    data = client._post("/api/v1/bteb/ingest/result-file", {"sourceUrl": "u", "sha256": "h"})
+    assert data == {"action": "created"}
+    assert len(flaky.calls) == 2  # exactly one retry, no more

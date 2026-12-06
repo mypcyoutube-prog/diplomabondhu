@@ -32,6 +32,8 @@ from typing import Any
 from urllib.parse import urljoin
 import urllib.parse
 
+import time
+
 import httpx
 
 log = logging.getLogger("bteb_monitor")
@@ -282,16 +284,32 @@ class NodeIngestClient:
         self._client = httpx.Client(timeout=30.0)
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        response = self._client.post(
-            f"{self.base_url}{path}",
-            json=payload,
-            headers={"Authorization": f"Bearer {self.token}"},
-        )
-        response.raise_for_status()
-        body = response.json()
-        if body.get("success") is False:
-            raise RuntimeError(f"Node ingest rejected {path}: {body}")
-        return body.get("data", {})
+        # Transient backend bursts (local Mongo strain during heavy bulk
+        # ingests) used to turn healthy gazettes into failedItems. Retry once
+        # on server errors / transport failures before giving up.
+        last_error: Exception | None = None
+        for attempt in range(2):
+            if attempt:
+                time.sleep(2.0)
+            try:
+                response = self._client.post(
+                    f"{self.base_url}{path}",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self.token}"},
+                )
+                response.raise_for_status()
+                body = response.json()
+                if body.get("success") is False:
+                    raise RuntimeError(f"Node ingest rejected {path}: {body}")
+                return body.get("data", {})
+            except (httpx.TransportError, RuntimeError) as exc:
+                last_error = exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500:
+                    raise
+                last_error = exc
+        assert last_error is not None
+        raise last_error
 
     def ingest_notice(self, item: NoticeItem, pdf_sha256: str | None) -> str:
         data = self._post("/api/v1/bteb/ingest/notice", {

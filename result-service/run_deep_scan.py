@@ -187,7 +187,7 @@ def main() -> int:
     _out(f"job created: {job_id}  (mode: {'results-page 2019-2026 gazettes' if args.results_page else 'notice deep-scan'})")
 
     trigger_service(args.service, token, job_id)
-    _out("import started — watching progress (deep scan of every notice PDF)...")
+    _out("import started — watching progress (walking the official BTEB results page)..." if args.results_page else "import started — watching progress (deep scan of every notice PDF)...")
 
     deadline = time.time() + args.max_wait * 60
     last_line = ""
