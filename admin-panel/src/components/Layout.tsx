@@ -32,7 +32,8 @@ const NAV: Array<{ section: string; items: NavItem[] }> = [
       { to: '/exams', label: 'Exams & Questions', permission: 'EXAM_MANAGE' },
       { to: '/results', label: 'BTEB Results', permission: 'CONTENT_MANAGE' },
       { to: '/banners', label: 'Home Banners', permission: 'CONTENT_MANAGE' },
-      { to: '/home-management', label: 'Home Management', permission: 'CONTENT_MANAGE' }
+      { to: '/home-management', label: 'Home Management', permission: 'CONTENT_MANAGE' },
+      { to: '/bteb-management', label: 'BTEB Management', permission: 'CONTENT_MANAGE' }
     ]
   },
   {

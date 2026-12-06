@@ -77,6 +77,46 @@ describe('BTEB admin CRUD (sources + curriculums)', () => {
   });
 });
 
+describe('BTEB notice moderation (admin publish/reject)', () => {
+  it('admin can publish and reject an ingested notice; unknown id gets 404; invalid status gets 400', async () => {
+    const at = await adminToken();
+    const { ingestNotice } = await import('../modules/bteb/bteb.service');
+    const { notice } = await ingestNotice({
+      title: 'Result published notice',
+      category: 'result_notice',
+      sourceUrl: 'https://bteb.gov.bd/notices/moderation-test',
+      pdfUrl: 'https://bteb.gov.bd/files/moderation-test.pdf'
+    });
+    const id = String(notice._id);
+
+    const publish = await request(app).patch(`/api/v1/bteb/admin/notices/${id}/status`)
+      .set('Authorization', `Bearer ${at}`)
+      .send({ status: 'published' });
+    expect(publish.status).toBe(200);
+    expect(publish.body.data.notice.status).toBe('published');
+
+    const reject = await request(app).patch(`/api/v1/bteb/admin/notices/${id}/status`)
+      .set('Authorization', `Bearer ${at}`)
+      .send({ status: 'rejected' });
+    expect(reject.status).toBe(200);
+    expect(reject.body.data.notice.status).toBe('rejected');
+
+    const bad = await request(app).patch(`/api/v1/bteb/admin/notices/${id}/status`)
+      .set('Authorization', `Bearer ${at}`)
+      .send({ status: 'nope' });
+    expect(bad.status).toBe(400);
+
+    const missing = await request(app).patch('/api/v1/bteb/admin/notices/000000000000000000000000/status')
+      .set('Authorization', `Bearer ${at}`)
+      .send({ status: 'published' });
+    expect(missing.status).toBe(404);
+
+    const unauth = await request(app).patch(`/api/v1/bteb/admin/notices/${id}/status`)
+      .send({ status: 'published' });
+    expect(unauth.status).toBe(401);
+  });
+});
+
 describe('BTEB ingest idempotency (no duplicates ever)', () => {
   it('ingesting the same notice twice creates it only once', async () => {
     const at = await adminToken();

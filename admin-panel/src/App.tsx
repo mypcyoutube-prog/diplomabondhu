@@ -22,6 +22,7 @@ const AiSearchSettingsPage = lazy(() => import('./pages/AiSearchSettings').then(
 const ScheduledNotificationsPage = lazy(() => import('./pages/ScheduledNotifications').then((m) => ({ default: m.ScheduledNotificationsPage })));
 const BannersPage = lazy(() => import('./pages/Banners').then((m) => ({ default: m.BannersPage })));
 const HomeManagementPage = lazy(() => import('./pages/HomeManagement').then((m) => ({ default: m.HomeManagementPage })));
+const BtebManagementPage = lazy(() => import('./pages/BtebManagement').then((m) => ({ default: m.default })));
 
 function Protected({ permission, children }: { permission?: string; children: ReactNode }) {
   const { user, permissions, ready } = useAuth();
@@ -51,6 +52,7 @@ export default function App() {
         <Route path="/results" element={<Protected permission="CONTENT_MANAGE"><ResultsPage /></Protected>} />
         <Route path="/banners" element={<Protected permission="CONTENT_MANAGE"><BannersPage /></Protected>} />
         <Route path="/home-management" element={<Protected permission="CONTENT_MANAGE"><HomeManagementPage /></Protected>} />
+        <Route path="/bteb-management" element={<Protected permission="CONTENT_MANAGE"><BtebManagementPage /></Protected>} />
         <Route path="/gpa" element={<Protected permission="GPA_MANAGE"><GpaProfilesPage /></Protected>} />
         <Route path="/community" element={<Protected permission="MODERATE"><CommunityPage /></Protected>} />
         <Route path="/announcements" element={<Protected permission="NOTIFY_MANAGE"><AnnouncementsPage /></Protected>} />

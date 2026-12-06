@@ -92,6 +92,16 @@ export async function listNotices(opts: NoticeListOptions) {
  * Idempotent notice ingest by sourceUrl. Returns 'created' or 'duplicate' so
  * the automation can count new vs. seen items without ever duplicating.
  */
+export async function updateNoticeStatus(id: string, status: 'published' | 'rejected'): Promise<IBtebNotice> {
+  const notice = await BtebNotice.findOneAndUpdate(
+    { _id: id, deletedAt: null },
+    { $set: { status } },
+    { new: true }
+  ).lean();
+  if (!notice) throw notFound('Notice not found');
+  return notice as unknown as IBtebNotice;
+}
+
 export async function ingestNotice(body: Record<string, unknown>): Promise<{ action: 'created' | 'duplicate'; notice: IBtebNotice }> {
   const existing = await BtebNotice.findOne({ sourceUrl: body.sourceUrl }).lean();
   if (existing) return { action: 'duplicate', notice: existing as unknown as IBtebNotice };

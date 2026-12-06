@@ -10,7 +10,7 @@ import { writeAudit } from '../../models/audit-log.model';
 import * as svc from './bteb.service';
 import {
   btebSearchQuerySchema, curriculumBodySchema, curriculumUpdateSchema, idParam, importJobBodySchema, importJobStatusSchema,
-  noticeListQuerySchema, recordListQuerySchema, resultListQuerySchema, sourceBodySchema, sourceUpdateSchema
+  noticeListQuerySchema, noticeStatusBodySchema, recordListQuerySchema, resultListQuerySchema, sourceBodySchema, sourceUpdateSchema
 } from './bteb.schemas';
 
 type Validated<T> = { validatedQuery?: T; validatedParams?: T };
@@ -98,6 +98,16 @@ export function btebAdminRoutes(env: Env) {
       const q = (req as unknown as Validated<Record<string, unknown>>).validatedQuery!;
       const { items, meta } = await svc.listNotices(q as never);
       return ok(res, { items }, 200, meta);
+    } catch (err) { next(err); }
+  });
+
+  router.patch('/notices/:id/status', validate({ params: idParam, body: noticeStatusBodySchema }), async (req, res, next) => {
+    try {
+      const params = (req as unknown as Validated<{ id: string }>).validatedParams!;
+      const { status } = req.body as { status: 'published' | 'rejected' };
+      const notice = await svc.updateNoticeStatus(params.id, status);
+      await writeAudit({ action: `bteb.notice.${status}`, targetType: 'BtebNotice', targetId: params.id, actorId: req.auth!.id });
+      return ok(res, { notice });
     } catch (err) { next(err); }
   });
 

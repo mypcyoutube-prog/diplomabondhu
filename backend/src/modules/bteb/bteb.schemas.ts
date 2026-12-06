@@ -29,6 +29,10 @@ export const curriculumBodySchema = z.object({
 export const curriculumUpdateSchema = curriculumBodySchema.partial().omit({ slug: true });
 
 /* ---- Notices ---- */
+export const noticeStatusBodySchema = z.object({
+  status: z.enum(['published', 'rejected'])
+});
+
 export const noticeListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
