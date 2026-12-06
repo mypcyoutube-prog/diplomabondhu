@@ -316,3 +316,54 @@ def test_results_page_min_year_skips_older_gazettes(monkeypatch, tmp_path: Path)
     assert summary["skippedItems"] == 1, "2019 gazette must be skipped by minYear"
     assert summary["itemsNew"] == 1, "the 2023 gazette must still import"
     assert all(f["sourceUrl"] != old_url for f in ingest.result_files)
+
+
+# --------------------------------------------------------------------------- #
+# Gazette title metadata parsing (exam year / semester / curriculum)
+# --------------------------------------------------------------------------- #
+
+def test_parse_gazette_title_extracts_year_semester_and_curriculum() -> None:
+    from result_service.bteb_results_page import parse_gazette_title
+
+    meta = parse_gazette_title(
+        "Diploma in Engineering Result, 2019/Semester 1/RESULT_2nd.pdf")
+    assert meta["examYear"] == 2019
+    assert meta["semester"] == 1
+    assert meta["curriculumSlug"] == "diploma-in-engineering"
+    assert meta["fileName"] == "RESULT_2nd.pdf"
+
+
+def test_parse_gazette_title_prefers_latest_year_and_handles_suffix_semesters() -> None:
+    from result_service.bteb_results_page import parse_gazette_title
+
+    meta = parse_gazette_title(
+        "2016 Regulation/Diploma in Engineering Result, 2023/4th Semester/final.pdf")
+    assert meta["examYear"] == 2023, "regulation years must not override the exam year"
+    assert meta["semester"] == 4
+
+    assert parse_gazette_title("some untitled gazette")["examYear"] is None
+
+
+def test_results_page_import_stamps_exam_metadata(monkeypatch, tmp_path: Path) -> None:
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    gazette_url = "https://drive.google.com/file/d/CCCfile1/view"
+    downloads = {"https://drive.google.com/uc?export=download&id=CCCfile1": gazette_pdf.read_bytes()}
+    items = [_results_page_item(
+        gazette_url, "Diploma in Engineering Result, 2023/Semester 1/RESULT.pdf")]
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeResultsFetcher({}, downloads),
+                            mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"],
+                                                     filters={"resultsPage": True}))
+    summary = importer.run_job("5e0c" + "5" * 20)
+    assert summary["status"] == "completed"
+    registered = ingest.result_files[0]
+    assert registered.get("examYear") == 2023
+    assert registered.get("semester") == 1
+    assert registered.get("curriculumSlug") == "diploma-in-engineering"
+    assert registered.get("fileName") == "RESULT.pdf"
+    assert all(row.get("examYear") == 2023 for row in ingest.record_batches[0])

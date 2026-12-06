@@ -346,8 +346,14 @@ class BtebImporter:
             except OSError:
                 pass
 
+        # Official results-page titles carry the real exam metadata
+        # ("...Result, 2019/Semester 1/...") - stamp it on the file and every
+        # record so year filtering and year-based pruning work.
+        meta = results_page.parse_gazette_title(item.title)
         action, result_file_id = self.ingest.ingest_result_file(
-            source_url=item.url, sha256=sha256)
+            source_url=item.url, sha256=sha256,
+            file_name=meta["fileName"], curriculum_slug=meta["curriculumSlug"],
+            exam_year=meta["examYear"], semester=meta["semester"])
         duplicate = action == "duplicate"
         if duplicate:
             counts["itemsDuplicate"] += 1
@@ -394,6 +400,9 @@ class BtebImporter:
                 "subjects": rec.subjects or [],
                 "raw": {"line": (rec.raw or {}).get("line", "")[:500],
                         "sourceUrl": item.url},
+                **({"examYear": meta["examYear"]} if meta["examYear"] else {}),
+                **({"curriculumSlug": meta["curriculumSlug"]} if meta["curriculumSlug"] else {}),
+                **({"semester": meta["semester"]} if meta["semester"] else {}),
             })
         inserted_total = 0
         for i in range(0, len(records_payload), RECORD_BATCH_SIZE):

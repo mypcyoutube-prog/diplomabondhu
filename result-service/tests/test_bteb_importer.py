@@ -213,11 +213,17 @@ class RecordingIngest:
         self.errors: list[dict] = []
         self.file_statuses: list[dict] = []
 
-    def ingest_result_file(self, *, source_url: str, sha256: str) -> tuple[str, str]:
+    def ingest_result_file(self, *, source_url: str, sha256: str,
+                           file_name: str | None = None,
+                           curriculum_slug: str | None = None,
+                           exam_year: int | None = None,
+                           semester: int | None = None) -> tuple[str, str]:
         if self.duplicate_first and not self.result_files:
             return "duplicate", "00000000000000000000000d"
         rid = f"{'a' * 23}{len(self.result_files) + 1}"
-        self.result_files.append({"sourceUrl": source_url, "sha256": sha256, "id": rid})
+        self.result_files.append({"sourceUrl": source_url, "sha256": sha256, "id": rid,
+                                  "fileName": file_name, "curriculumSlug": curriculum_slug,
+                                  "examYear": exam_year, "semester": semester})
         return "created", rid
 
     def ingest_records_bulk(self, records: list[dict]) -> dict:

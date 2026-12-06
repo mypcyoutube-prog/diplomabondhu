@@ -322,12 +322,24 @@ class NodeIngestClient:
         })
         return str(data.get("action", "unknown"))
 
-    def ingest_result_file(self, *, source_url: str, sha256: str) -> tuple[str, str]:
+    def ingest_result_file(self, *, source_url: str, sha256: str,
+                           file_name: str | None = None,
+                           curriculum_slug: str | None = None,
+                           exam_year: int | None = None,
+                           semester: int | None = None) -> tuple[str, str]:
         """Register a result PDF (idempotent by sha256|sourceUrl).
-        Returns (action, resultFileId)."""
-        data = self._post("/api/v1/bteb/ingest/result-file", {
-            "sourceUrl": source_url, "sha256": sha256,
-        })
+        Returns (action, resultFileId). Exam metadata comes from the official
+        results-page title and is stored so year filtering/pruning works."""
+        payload: dict[str, Any] = {"sourceUrl": source_url, "sha256": sha256}
+        if file_name:
+            payload["fileName"] = file_name[:300]
+        if curriculum_slug:
+            payload["curriculumSlug"] = curriculum_slug
+        if exam_year:
+            payload["examYear"] = int(exam_year)
+        if semester:
+            payload["semester"] = int(semester)
+        data = self._post("/api/v1/bteb/ingest/result-file", payload)
         return str(data.get("action", "unknown")), str(data.get("resultFileId", ""))
 
     def ingest_records_bulk(self, records: list[dict[str, Any]]) -> dict[str, Any]:

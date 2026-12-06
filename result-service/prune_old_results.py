@@ -1,17 +1,20 @@
-"""Prune old exam years from the result records — Atlas 512 MB rescue.
+"""Repair missing exam years, then prune old years — Atlas 512 MB rescue.
 
-Reads are always safe; deletion only happens with --apply, so run the report
-first and check the numbers yourself:
+The first results-page import registered files/records WITHOUT the exam year
+(metadata bug, now fixed in the importer). This script:
 
-    python prune_old_results.py                      # report only (no changes)
+  1. Re-walks the official results page (read-only, public data) to recover the
+     real exam year/semester/curriculum for every registered sourceUrl.
+  2. Backfills btebresultfiles and then btebresultrecords with that metadata.
+  3. Reports records per year.
+  4. With --apply, deletes records whose exam year is below --keep-from.
+
+Nothing is deleted without --apply. The btebresultfiles registry is kept, so
+old years stay re-importable later from the same source PDFs.
+
+    python prune_old_results.py                      # repair + report
+    python prune_old_results.py --skip-repair        # report only (no network)
     python prune_old_results.py --apply --keep-from 2022
-                                                     # deletes examYear < 2022
-
-Notes
-- The result-file registry (btebresultfiles, tiny) is KEPT, so a future
-  re-import of the old years is still possible from the same source PDFs.
-- Nothing is deleted on Google Drive / bteb.gov.bd — the data is always
-  recoverable by re-importing with reparse.
 """
 from __future__ import annotations
 
@@ -20,6 +23,11 @@ import os
 import sys
 
 from pymongo import MongoClient
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from result_service import bteb_results_page as results_page  # noqa: E402
+from result_service.bteb_monitor import BtebFetcher  # noqa: E402
 
 
 def load_env(path: str) -> dict[str, str]:
@@ -50,6 +58,55 @@ def find_db(client: MongoClient) -> str:
     raise SystemExit("ERROR: no database with 'btebresultrecords' found")
 
 
+def repair_years(db, client: MongoClient) -> None:
+    files = db["btebresultfiles"]
+    records = db["btebresultrecords"]
+    # In MongoDB {examYear: None} matches both missing and null fields.
+    unstamped = list(files.find({"examYear": None}, {"sourceUrl": 1}))
+    total_files = files.count_documents({})
+    print(f"repair: {len(unstamped)}/{total_files} result files have no examYear")
+    if not unstamped:
+        return
+
+    print("repair: re-walking the official results page (public, read-only)...")
+    fetcher = BtebFetcher()
+    items = results_page.discover_result_pdfs(
+        fetcher, progress=lambda msg: print(f"  {msg}"))
+    meta_by_url = {}
+    for item in items:
+        meta = results_page.parse_gazette_title(item.title)
+        if meta["examYear"]:
+            meta_by_url[item.url] = meta
+    print(f"repair: {len(meta_by_url):,} titled gazette URLs discovered")
+
+    updated_files = 0
+    repaired_file_ids: list = []
+    for f in unstamped:
+        meta = meta_by_url.get(f["sourceUrl"])
+        if not meta:
+            continue  # not on the results page (old notice-attached gazettes)
+        files.update_one(
+            {"_id": f["_id"]},
+            {"$set": {k: v for k, v in meta.items() if v is not None}}
+        )
+        updated_files += 1
+        repaired_file_ids.append(f["_id"])
+    print(f"repair: stamped year metadata on {updated_files} result files")
+
+    if not repaired_file_ids:
+        return
+    print("repair: backfilling records (per-file updateMany, index-backed)...")
+    for i, fid in enumerate(repaired_file_ids, 1):
+        fdoc = files.find_one({"_id": fid}, {"examYear": 1, "curriculumSlug": 1, "semester": 1})
+        set_fields = {k: v for k, v in fdoc.items() if k in ("examYear", "curriculumSlug", "semester") and v is not None}
+        if not set_fields:
+            continue
+        records.update_many({"resultFileId": fid}, {"$set": set_fields})
+        if i % 50 == 0:
+            print(f"  {i}/{len(repaired_file_ids)} files repaired", flush=True)
+    print("repair: records backfill complete")
+
+
 def report(db, keep_from: int) -> None:
     rec = db["btebresultrecords"]
     pipeline = [
@@ -63,41 +120,51 @@ def report(db, keep_from: int) -> None:
     rows = list(rec.aggregate(pipeline))
     total = sum(r["count"] for r in rows)
     total_bytes = sum(r["count"] * r["avg"] for r in rows)
-    keep_bytes = sum(r["count"] * r["avg"] for r in rows
-                     if r["_id"] is not None and r["_id"] >= keep_from)
-    print(f"{'year':>6} {'records':>12} {'~size':>12}")
+    keep = [r for r in rows if r["_id"] is not None and r["_id"] >= keep_from]
+    print(f"\n{'year':>6} {'records':>12} {'~size':>12}")
     for r in rows:
         year = r["_id"] if r["_id"] is not None else "?"
         mark = "  KEEP" if (r["_id"] is not None and r["_id"] >= keep_from) else "  delete"
         if r["_id"] is None:
-            mark = "  KEEP (year unknown)"
+            mark = "  KEEP (year still unknown)"
         print(f"{str(year):>6} {r['count']:>12,} {human(r['count'] * r['avg']):>12}{mark}")
+    delete_count = total - sum(r["count"] for r in keep)
     print(f"\ntotal now: {total:,} records, ~{human(total_bytes)} of record data")
     print(f"after deleting examYear < {keep_from}: "
-          f"~{total - sum(r['count'] for r in rows if r['_id'] is not None and r['_id'] < keep_from):,} records, "
-          f"~{human(keep_bytes)} of record data")
-    print("(indexes add on top of this — the db_usage.py report shows the exact totals)")
+          f"~{total - delete_count:,} records stay, "
+          f"~{sum(r['count'] * r['avg'] for r in keep):,.0f} bytes -> {human(sum(r['count'] * r['avg'] for r in keep))} of record data")
 
 
 def apply_delete(db, keep_from: int) -> None:
     rec = db["btebresultrecords"]
+    files = db["btebresultfiles"]
+    old_ids = [f["_id"] for f in files.find(
+        {"examYear": {"$ne": None, "$lt": keep_from}}, {"_id": 1})]
+    if not old_ids:
+        print(f"no result files with examYear < {keep_from} — nothing to delete")
+        return
     before = rec.estimated_document_count()
-    res = rec.delete_many({"examYear": {"$lt": keep_from, "$ne": None}})
+    deleted = 0
+    for i in range(0, len(old_ids), 100):
+        chunk = old_ids[i:i + 100]
+        res = rec.delete_many({"resultFileId": {"$in": chunk}})
+        deleted += res.deleted_count
+        print(f"  deleted chunk {i // 100 + 1}: {res.deleted_count:,} records", flush=True)
     after = rec.estimated_document_count()
-    print(f"deleted {res.deleted_count:,} records with examYear < {keep_from}")
+    print(f"\ndeleted {deleted:,} records from {len(old_ids)} gazettes with examYear < {keep_from}")
     print(f"btebresultrecords: {before:,} -> {after:,}")
-    # Remove result-file rows for the pruned years too? NO — the registry is
-    # tiny and keeping it preserves the idempotent re-import path.
-    print("\nKept the btebresultfiles registry so old years stay re-importable.")
+    print("Kept the btebresultfiles registry so old years stay re-importable.")
     print("Run db_usage.py next to confirm the cluster is back under the quota.")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--apply", action="store_true",
-                    help="actually delete (default: report only)")
+                    help="actually delete (default: repair + report only)")
     ap.add_argument("--keep-from", type=int, default=2022,
                     help="delete records with examYear below this (default 2022)")
+    ap.add_argument("--skip-repair", action="store_true",
+                    help="do not re-walk the results page (no network)")
     args = ap.parse_args()
 
     root = os.path.dirname(os.path.abspath(__file__))
@@ -108,13 +175,15 @@ def main() -> int:
            or env.get("RESULT_SERVICE_MONGO_URI") or "")
     if not uri:
         raise SystemExit("No Mongo URI found — set MONGODB_URI or put it in backend/.env")
-    client = MongoClient(uri, serverSelectionTimeoutMS=15000)
+    client = MongoClient(uri, serverSelectionTimeoutMS=30000)
     db = client[find_db(client)]
 
+    if not args.skip_repair:
+        repair_years(db, client)
     if args.apply:
         apply_delete(db, args.keep_from)
     else:
-        print("REPORT ONLY (nothing changed — pass --apply to delete)\n")
+        print("\nREPORT ONLY (nothing deleted — pass --apply)")
         report(db, args.keep_from)
     client.close()
     return 0

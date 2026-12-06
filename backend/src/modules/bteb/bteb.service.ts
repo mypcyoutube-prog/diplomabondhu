@@ -165,6 +165,8 @@ export interface RecordIngestRow {
   resultFileId: string; roll: string; registrationNo?: string; name?: string; fatherName?: string;
   motherName?: string; institute?: string; technology?: string; cgpa?: number; gpa?: number;
   status?: string; subjects?: unknown[];
+  // Exam metadata from the official results-page title.
+  curriculumSlug?: string; examYear?: number; semester?: number;
 }
 
 /**

@@ -193,3 +193,50 @@ def download_result_pdf(fetcher, item: ResultPdf) -> bytes:
     if len(data) > _MAX_PDF_BYTES:
         raise ValueError(f"pdf too large ({len(data)} bytes)")
     return data
+
+
+# --------------------------------------------------------------------------- #
+# Gazette title metadata (year / semester / curriculum) for DB stamping
+# --------------------------------------------------------------------------- #
+
+# Only slugs whose keyword match is unambiguous; anything else stays unset
+# (honest: absent in DB, never guessed).
+_CURRICULUM_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("diploma-in-engineering", ("engineering", "ইঞ্জিনিয়ারিং")),
+    ("diploma-in-textile", ("textile", "টেক্সটাইল")),
+    ("diploma-in-agriculture", ("agriculture", "কৃষি")),
+    ("diploma-in-fisheries", ("fisheries", "মৎস্য")),
+    ("diploma-in-livestock", ("livestock", "পশু")),
+    ("diploma-in-forestry", ("forestry", "বন")),
+    ("diploma-in-medical-technology", ("medical", "মেডিকেল")),
+]
+
+
+def parse_gazette_title(title: str) -> dict:
+    """Extract exam metadata from a results-page item title.
+
+    Titles look like "Diploma in Engineering Result, 2019/Semester 1/RESULT_2nd.pdf".
+    Regulation years can also appear in folder names ("2016 Regulation"), so the
+    exam year is the LATEST year mentioned. Unknown parts stay None — never guessed.
+    """
+    text = title or ""
+    years = [int(y) for y in re.findall(r"\b(20[0-2]\d)\b", text)]
+    exam_year = max(years) if years else None
+    semester = None
+    match = (re.search(r"([1-8])(?:st|nd|rd|th)?[-\s]+Semester", text, re.IGNORECASE)
+             or re.search(r"Semester[-\s]*([1-8])", text, re.IGNORECASE))
+    if match:
+        semester = int(match.group(1))
+    lower = text.lower()
+    curriculum_slug = None
+    for slug, keywords in _CURRICULUM_KEYWORDS:
+        if any(keyword in lower for keyword in keywords):
+            curriculum_slug = slug
+            break
+    file_name = text.rsplit("/", 1)[-1].strip() or None
+    return {
+        "examYear": exam_year,
+        "semester": semester,
+        "curriculumSlug": curriculum_slug,
+        "fileName": file_name,
+    }
