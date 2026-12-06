@@ -34,6 +34,7 @@ from typing import Any
 
 from . import bteb_monitor
 from .bteb_monitor import BtebFetcher, NodeIngestClient, SourceConfig, canonical_list_url, paginated_url
+from . import parser as parser_module
 from .parser import normalize_status, parse_pdf
 
 log = logging.getLogger("bteb_importer")
@@ -198,9 +199,14 @@ class BtebImporter:
         resume_cursor = job.get("cursor")
         skipping = bool(resume_cursor)
 
-        reparse = bool((job.get("filters") or {}).get("reparse"))
+        filters = job.get("filters") or {}
+        reparse = bool(filters.get("reparse"))
+        # Deep scan: probe EVERY notice PDF for gazette content (any category),
+        # because real result gazettes are often attached to notices that are
+        # classified as examination/other — not only to result_notice items.
+        deep_scan = bool(filters.get("deepScan"))
         counts = {"itemsFound": total, "itemsNew": 0, "itemsDuplicate": 0, "failedItems": 0,
-                  "recordsInserted": 0, "errors": []}
+                  "skippedItems": 0, "recordsInserted": 0, "errors": []}
         self._progress(job_id, totalItems=total)
 
         for notice in notices:
@@ -211,7 +217,9 @@ class BtebImporter:
                     skipping = False  # resume AFTER the cursor item
                 continue
             try:
-                self._import_one_result_pdf(job_id, notice, counts, reparse=reparse)
+                self._import_one_result_pdf(
+                    job_id, notice, counts, reparse=reparse,
+                    probe=deep_scan and notice.get("category") != "result_notice")
             except Exception as exc:
                 counts["failedItems"] += 1
                 counts["errors"].append(f"{notice_id}: {exc}")
@@ -236,9 +244,13 @@ class BtebImporter:
         filters = job.get("filters") or {}
         query: dict[str, Any] = {
             "deletedAt": None,
-            "category": "result_notice",
             "pdfUrl": {"$exists": True, "$nin": [None, ""]},
         }
+        # Default: only notices already classified as result notices. Deep
+        # scan lifts the category restriction — every notice PDF is probed
+        # for gazette content before anything is imported.
+        if not filters.get("deepScan"):
+            query["category"] = "result_notice"
         if filters.get("sourceId"):
             from bson import ObjectId
 
@@ -246,14 +258,14 @@ class BtebImporter:
         client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=10000)
         try:
             docs = list(client[self.db_name]["btebnotices"]
-                        .find(query, {"title": 1, "pdfUrl": 1, "pdfSha256": 1, "publishedAt": 1})
+                        .find(query, {"title": 1, "category": 1, "pdfUrl": 1, "pdfSha256": 1, "publishedAt": 1})
                         .sort("publishedAt", 1))
             return docs
         finally:
             client.close()
 
     def _import_one_result_pdf(self, job_id: str, notice: dict[str, Any], counts: dict[str, Any],
-                               reparse: bool = False) -> None:
+                               reparse: bool = False, probe: bool = False) -> None:
         pdf_url = notice.get("pdfUrl")
         if not pdf_url:
             raise ValueError("notice has no pdfUrl")
@@ -264,10 +276,12 @@ class BtebImporter:
         # With filters.reparse=true an already-known file is downloaded and
         # re-parsed again (records upsert on {resultFileId, roll} — idempotent,
         # never duplicates) so improved parsing can fill in missed records.
+        # In probe (deep-scan) mode nothing is registered before the PDF has
+        # proven to be a gazette, so notice letters never become result files.
         known_hash = notice.get("pdfSha256") or None
         result_file_id: str | None = None
         duplicate = False
-        if known_hash:
+        if known_hash and not probe:
             action, result_file_id = self.ingest.ingest_result_file(
                 source_url=pdf_url, sha256=known_hash)
             if action == "duplicate":
@@ -285,12 +299,32 @@ class BtebImporter:
         sha256 = bteb_monitor.sha256_of(data)
         if known_hash and sha256 != known_hash:
             raise ValueError("downloaded PDF hash does not match the notice's recorded pdfSha256")
-        if not known_hash:
+
+        if probe:
+            tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+            try:
+                tmp.write(data)
+                tmp.close()
+                if not parser_module.gazette_probe(tmp.name):
+                    counts["skippedItems"] += 1
+                    log.info("deep scan: notice PDF is not a gazette, skipped: %s", pdf_url)
+                    return
+            finally:
+                try:
+                    os.unlink(tmp.name)
+                except OSError:
+                    pass
+
+        if known_hash and not probe:
+            pass  # already registered above
+        else:
             action, result_file_id = self.ingest.ingest_result_file(
                 source_url=pdf_url, sha256=sha256)
             if action == "duplicate":
                 counts["itemsDuplicate"] += 1
-                return
+                if not reparse:
+                    return
+                duplicate = True
         if not duplicate:
             counts["itemsNew"] += 1
 
@@ -394,7 +428,8 @@ class BtebImporter:
             log.exception("failed to push import progress for job %s", job_id)
 
     def _progress_counts(self, job_id: str, counts: dict[str, Any]) -> None:
-        self._progress(job_id, processedItems=counts["itemsNew"] + counts["itemsDuplicate"] + counts["failedItems"],
+        self._progress(job_id, processedItems=counts["itemsNew"] + counts["itemsDuplicate"]
+                       + counts["failedItems"] + counts.get("skippedItems", 0),
                        newItems=counts["itemsNew"], duplicateItems=counts["itemsDuplicate"],
                        failedItems=counts["failedItems"])
 

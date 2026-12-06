@@ -295,6 +295,31 @@ def _looks_like_gazette(path: str, probe_pages: int = 3) -> bool:
         return False
 
 
+def gazette_probe(path: str, probe_pages: int = 2, ocr: bool = True) -> bool:
+    """Cheap first-pages check: does this PDF look like a student result
+    gazette? Used by the deep-scan import so notice/instruction PDFs are
+    skipped without paying for a full parse. Text layer is used when it is
+    present; a scanned page falls back to OCR (slow — seconds per page).
+    Live-verified: every real gazette carries >=2 roll+grade pairs on page 1,
+    notice letters carry none."""
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(path)
+    except Exception:
+        return False
+    for page_index in range(min(probe_pages, len(pdf))):
+        text = _pdfium_page_text(pdf, page_index)
+        if len(text.strip()) < 20 and ocr:
+            try:
+                text = _ocr_page_text(path, page_index)
+            except Exception:
+                continue
+        if len(GAZETTE_PAIR_RE.findall(text)) + len(GAZETTE_GRADE_PAIR_RE.findall(text)) >= 2:
+            return True
+    return False
+
+
 def parse_pdf(
     path: str,
     max_pages: int | None = None,

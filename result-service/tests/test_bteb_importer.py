@@ -378,6 +378,58 @@ def test_results_import_reparse_reprocesses_duplicate(monkeypatch, gazette_pdf_b
     assert all(r["resultFileId"] == "00000000000000000000000d" for r in flat)
 
 
+def test_deep_scan_skips_notice_pdfs(monkeypatch, tmp_path: Path) -> None:
+    # Deep scan (filters.deepScan=true) probes every notice PDF; a notice
+    # letter with no gazette grammar must be skipped WITHOUT creating a
+    # result file or ingesting any records.
+    notice_pdf = tmp_path / "notice.pdf"
+    make_text_pdf(notice_pdf, [
+        "Bangladesh Technical Education Board",
+        "Memo No: bteb/2026/111 , phone 555-0100",
+        "This is a general instruction letter for institutes.",
+    ])
+    downloads = {"https://objectstorage.example.com/notice.pdf": notice_pdf.read_bytes()}
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeFetcher({}, downloads), mongo_uri="mongodb://invalid",
+                            db_name="test")
+    notice = _notice_doc("https://objectstorage.example.com/notice.pdf")
+    notice["category"] = "examination_notice"
+    monkeypatch.setattr(BtebImporter, "_discover_result_notices",
+                        lambda self, job: [notice])
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"], filters={"deepScan": True}))
+
+    summary = importer.run_job("5e0f" + "3" * 20)
+
+    assert summary["status"] == "completed"
+    assert ingest.result_files == [], "a notice letter must never become a result file"
+    assert ingest.record_batches == []
+    assert summary["skippedItems"] == 1
+
+
+def test_deep_scan_imports_gazette_attached_to_other_category(monkeypatch, gazette_pdf_bytes: bytes) -> None:
+    # A real gazette attached to an examination/other notice must be found
+    # and imported by the deep scan (default discovery only looks at
+    # result_notice items).
+    downloads = {"https://objectstorage.example.com/gazette.pdf": gazette_pdf_bytes}
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeFetcher({}, downloads), mongo_uri="mongodb://invalid",
+                            db_name="test")
+    notice = _notice_doc("https://objectstorage.example.com/gazette.pdf")
+    notice["category"] = "examination_notice"
+    monkeypatch.setattr(BtebImporter, "_discover_result_notices",
+                        lambda self, job: [notice])
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"], filters={"deepScan": True}))
+
+    summary = importer.run_job("5e0f" + "4" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["itemsNew"] == 1 and summary["skippedItems"] == 0
+    assert len(ingest.result_files) == 1
+    assert ingest.file_statuses[-1]["status"] == "processed"
+
+
 def test_results_import_download_failure_recorded_honestly(monkeypatch) -> None:
     class FailingFetcher:
         def download_bytes(self, url: str) -> bytes:
