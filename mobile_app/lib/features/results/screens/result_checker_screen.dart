@@ -10,6 +10,58 @@ import '../../../shared/widgets/states.dart';
 import '../data/result.dart';
 import '../providers/result_providers.dart';
 
+/// Prominent entry point to the official BTEB gazette search (Phase D).
+/// Placed at the very top of the in-app checker so the official gazette
+/// search is always one tap away from wherever the user lands.
+class _BtebOfficialSearchCard extends StatelessWidget {
+  const _BtebOfficialSearchCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFF10B981).withValues(alpha: 0.10),
+      borderRadius: BorderRadius.circular(DbRadius.card),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(DbRadius.card),
+        onTap: () => context.push('/results/bteb-search'),
+        child: Padding(
+          padding: const EdgeInsets.all(DbSpacing.lg),
+          child: Row(
+            children: [
+              const Icon(Icons.verified_rounded,
+                  color: Color(0xFF059669), size: 34),
+              const SizedBox(width: DbSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'অফিসিয়াল BTEB রেজাল্ট সার্চ',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFF065F46),
+                          ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'BTEB গেজেট থেকে রোল দিয়ে আসল রেজাল্ট দেখুন',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: const Color(0xFF065F46),
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios_rounded,
+                  color: Color(0xFF059669), size: 18),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 enum _ResultStatus { pass, referred, dropped, expelled, fail, unknown }
 
 _ResultStatus _statusOf(String? status) {
@@ -121,6 +173,8 @@ class _ResultCheckerScreenState extends ConsumerState<ResultCheckerScreen> {
         padding: const EdgeInsets.fromLTRB(
             DbSpacing.md, DbSpacing.md, DbSpacing.md, DbSpacing.xl),
         children: [
+          _BtebOfficialSearchCard(),
+          const SizedBox(height: DbSpacing.md),
           Text(l10n.resultCheckerSubtitle, style: theme.textTheme.bodyMedium),
           const SizedBox(height: DbSpacing.md),
           _RollSearchField(
