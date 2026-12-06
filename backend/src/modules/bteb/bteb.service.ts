@@ -1,0 +1,201 @@
+import type { FilterQuery, Model } from 'mongoose';
+import { Types } from 'mongoose';
+import { conflict, notFound } from '../../core/errors';
+import { BtebSource, type IBtebSource } from '../../models/bteb-source.model';
+import { BtebCurriculum, type IBtebCurriculum } from '../../models/bteb-curriculum.model';
+import { BtebNotice, type IBtebNotice } from '../../models/bteb-notice.model';
+import { BtebResultFile, type IBtebResultFile } from '../../models/bteb-result-file.model';
+import { BtebResultRecord, type IBtebResultRecord } from '../../models/bteb-result-record.model';
+import { BtebSyncJob, type IBtebSyncJob } from '../../models/bteb-sync-job.model';
+import { BtebImportJob, type IBtebImportJob } from '../../models/bteb-import-job.model';
+import { BtebProcessingError, type IBtebProcessingError } from '../../models/bteb-processing-error.model';
+
+export interface ListMeta { page: number; limit: number; total: number }
+
+// Note: MongoDB matches `deletedAt: null` against both null AND missing fields,
+// so this helper is safe for models without a soft-delete field too.
+async function paginate<T>(
+  model: Model<T>,
+  filter: FilterQuery<T>,
+  page: number,
+  limit: number,
+  sort: Record<string, 1 | -1> = { createdAt: -1 }
+): Promise<{ items: unknown[]; meta: ListMeta }> {
+  const withSoftDelete = { ...filter, deletedAt: null } as FilterQuery<T>;
+  const total = await model.countDocuments(withSoftDelete);
+  const items = await model.find(withSoftDelete)
+    .sort(sort)
+    .skip((page - 1) * limit)
+    .limit(limit)
+    .lean();
+  return { items: items as unknown[], meta: { page, limit, total } };
+}
+
+/* ---- Sources ---- */
+export async function createSource(body: Partial<IBtebSource>, userId: string): Promise<IBtebSource> {
+  const dup = await BtebSource.findOne({ kind: body.kind, name: body.name, deletedAt: null }).lean();
+  if (dup) throw conflict('A source with this name already exists');
+  return BtebSource.create({ ...body, createdBy: new Types.ObjectId(userId) } as unknown as Partial<IBtebSource>);
+}
+
+export async function listSources(page: number, limit: number) {
+  return paginate(BtebSource, {}, page, limit);
+}
+
+export async function updateSource(id: string, body: Partial<IBtebSource>): Promise<IBtebSource> {
+  const doc = await BtebSource.findOne({ _id: id, deletedAt: null });
+  if (!doc) throw notFound('Source not found');
+  Object.assign(doc, body);
+  return doc.save();
+}
+
+export async function deleteSource(id: string): Promise<void> {
+  const doc = await BtebSource.findOneAndUpdate({ _id: id, deletedAt: null }, { deletedAt: new Date() });
+  if (!doc) throw notFound('Source not found');
+}
+
+/* ---- Curriculums ---- */
+export async function createCurriculum(body: Partial<IBtebCurriculum>, userId: string): Promise<IBtebCurriculum> {
+  const dup = await BtebCurriculum.findOne({ slug: body.slug, deletedAt: null }).lean();
+  if (dup) throw conflict('A curriculum with this slug already exists');
+  return BtebCurriculum.create({ ...body, createdBy: new Types.ObjectId(userId) } as unknown as Partial<IBtebCurriculum>);
+}
+
+export async function listCurriculums(page: number, limit: number) {
+  return paginate(BtebCurriculum, {}, page, limit, { slug: 1 });
+}
+
+export async function updateCurriculum(id: string, body: Partial<IBtebCurriculum>): Promise<IBtebCurriculum> {
+  const doc = await BtebCurriculum.findOne({ _id: id, deletedAt: null });
+  if (!doc) throw notFound('Curriculum not found');
+  Object.assign(doc, body);
+  return doc.save();
+}
+
+export async function deleteCurriculum(id: string): Promise<void> {
+  const doc = await BtebCurriculum.findOneAndUpdate({ _id: id, deletedAt: null }, { deletedAt: new Date() });
+  if (!doc) throw notFound('Curriculum not found');
+}
+
+/* ---- Notices ---- */
+export interface NoticeListOptions { page: number; limit: number; category?: string; status?: string; q?: string }
+
+export async function listNotices(opts: NoticeListOptions) {
+  const filter: FilterQuery<IBtebNotice> = {};
+  if (opts.category) filter.category = opts.category;
+  if (opts.status) filter.status = opts.status;
+  if (opts.q) filter.title = { $regex: opts.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+  return paginate(BtebNotice, filter, opts.page, opts.limit);
+}
+
+/**
+ * Idempotent notice ingest by sourceUrl. Returns 'created' or 'duplicate' so
+ * the automation can count new vs. seen items without ever duplicating.
+ */
+export async function ingestNotice(body: Record<string, unknown>): Promise<{ action: 'created' | 'duplicate'; notice: IBtebNotice }> {
+  const existing = await BtebNotice.findOne({ sourceUrl: body.sourceUrl }).lean();
+  if (existing) return { action: 'duplicate', notice: existing as unknown as IBtebNotice };
+  const notice = await BtebNotice.create(body as Partial<IBtebNotice>);
+  return { action: 'created', notice };
+}
+
+/* ---- Result files ---- */
+export interface ResultFileListOptions { page: number; limit: number; curriculumSlug?: string; examYear?: number; status?: string }
+
+export async function listResultFiles(opts: ResultFileListOptions) {
+  const filter: FilterQuery<IBtebResultFile> = {};
+  if (opts.curriculumSlug) filter.curriculumSlug = opts.curriculumSlug;
+  if (opts.examYear) filter.examYear = opts.examYear;
+  if (opts.status) filter.status = opts.status;
+  return paginate(BtebResultFile, filter, opts.page, opts.limit, { createdAt: -1 });
+}
+
+/** Idempotent result-file registration by sha256/sourceUrl. */
+export async function ingestResultFile(body: Record<string, unknown>): Promise<{ action: 'created' | 'duplicate'; file: IBtebResultFile }> {
+  const existing = await BtebResultFile.findOne({ $or: [{ sha256: body.sha256 }, { sourceUrl: body.sourceUrl }] }).lean();
+  if (existing) return { action: 'duplicate', file: existing as unknown as IBtebResultFile };
+  const file = await BtebResultFile.create(body as Partial<IBtebResultFile>);
+  return { action: 'created', file };
+}
+
+/* ---- Result records ---- */
+export interface RecordListOptions {
+  page: number; limit: number; curriculumSlug?: string; examYear?: number; semester?: number;
+  roll?: string; registrationNo?: string; resultFileId?: string;
+}
+
+export async function listRecords(opts: RecordListOptions) {
+  const filter: FilterQuery<IBtebResultRecord> = {};
+  if (opts.curriculumSlug) filter.curriculumSlug = opts.curriculumSlug;
+  if (opts.examYear) filter.examYear = opts.examYear;
+  if (opts.semester) filter.semester = opts.semester;
+  if (opts.roll) filter.roll = opts.roll;
+  if (opts.registrationNo) filter.registrationNo = opts.registrationNo;
+  if (opts.resultFileId) filter.resultFileId = opts.resultFileId;
+  return paginate(BtebResultRecord, filter, opts.page, opts.limit, { examYear: -1, semester: -1 });
+}
+
+export interface RecordIngestRow {
+  resultFileId: string; roll: string; registrationNo?: string; name?: string; fatherName?: string;
+  motherName?: string; institute?: string; technology?: string; cgpa?: number; gpa?: number;
+  status?: string; subjects?: unknown[];
+}
+
+/**
+ * Bulk upsert of extracted rows. Duplicate (resultFileId, roll) rows are
+ * skipped, not overwritten — a revised result always arrives as a NEW file
+ * with its own rows, so student history is never lost.
+ */
+export async function ingestRecords(rows: RecordIngestRow[]): Promise<{ inserted: number; duplicates: number; invalidFileRefs: number }> {
+  const fileIds = [...new Set(rows.map((r) => r.resultFileId))];
+  const validFiles = await BtebResultFile.countDocuments({ _id: { $in: fileIds }, deletedAt: null });
+  if (validFiles !== fileIds.length) return { inserted: 0, duplicates: 0, invalidFileRefs: fileIds.length - validFiles };
+
+  let inserted = 0;
+  let duplicates = 0;
+  const batchSize = 500;
+  for (let i = 0; i < rows.length; i += batchSize) {
+    const batch = rows.slice(i, i + batchSize);
+    const bulk = batch.map((r) => ({
+      updateOne: {
+        filter: { resultFileId: new Types.ObjectId(r.resultFileId), roll: r.roll },
+        update: { $setOnInsert: { ...r, subjects: r.subjects ?? [] } as unknown as IBtebResultRecord },
+        upsert: true
+      }
+    }));
+    const res = await BtebResultRecord.bulkWrite(bulk, { ordered: false });
+    inserted += res.upsertedCount;
+    duplicates += batch.length - res.upsertedCount;
+  }
+  return { inserted, duplicates, invalidFileRefs: 0 };
+}
+
+/* ---- Sync jobs ---- */
+export async function listSyncJobs(page: number, limit: number) {
+  return paginate(BtebSyncJob, {}, page, limit);
+}
+
+/* ---- Import jobs ---- */
+export async function listImportJobs(page: number, limit: number) {
+  return paginate(BtebImportJob, {}, page, limit);
+}
+
+export async function createImportJob(body: Partial<IBtebImportJob>, userId: string): Promise<IBtebImportJob> {
+  return BtebImportJob.create({ ...body, triggeredBy: 'admin', createdBy: new Types.ObjectId(userId), status: 'queued' } as unknown as Partial<IBtebImportJob>);
+}
+
+export async function updateImportJobStatus(id: string, status: 'running' | 'paused' | 'failed'): Promise<IBtebImportJob> {
+  const doc = await BtebImportJob.findById(id);
+  if (!doc) throw notFound('Import job not found');
+  if (doc.status === 'completed') throw conflict('Job already completed');
+  doc.status = status;
+  if (status === 'running' && !doc.startedAt) doc.startedAt = new Date();
+  return doc.save();
+}
+
+/* ---- Processing errors ---- */
+export async function listProcessingErrors(page: number, limit: number, resolved?: boolean) {
+  const filter: FilterQuery<IBtebProcessingError> = {};
+  if (resolved !== undefined) filter.resolved = resolved;
+  return paginate(BtebProcessingError, filter, page, limit);
+}

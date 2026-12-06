@@ -1,0 +1,73 @@
+import mongoose, { Schema } from 'mongoose';
+
+export interface IBtebResultSubject {
+  code?: string;
+  name?: string;
+  grade?: string;
+  gpa?: number;
+}
+
+/**
+ * One extracted student result row from one official result sheet.
+ *
+ * - `{resultFileId, roll}` is unique: a student appears once per sheet, but the
+ *   SAME student keeps separate rows across different sheets (history is never
+ *   lost, and a revised result creates a new file with its own rows).
+ * - Values are only ever stored as extracted from the official PDF — nothing
+ *   is invented client-side.
+ */
+export interface IBtebResultRecord extends mongoose.Document {
+  resultFileId: mongoose.Types.ObjectId;
+  curriculumSlug?: string;
+  examYear?: number;
+  semester?: number;
+  examSession?: string;
+  roll: string;
+  registrationNo?: string;
+  name?: string;
+  fatherName?: string;
+  motherName?: string;
+  institute?: string;
+  technology?: string;
+  cgpa?: number;
+  gpa?: number;
+  status?: 'pass' | 'fail' | 'refer' | 'unknown';
+  subjects: IBtebResultSubject[];
+  sourceUrl?: string;
+  createdAt?: Date;
+  deletedAt?: Date;
+}
+
+const subjectSchema = new Schema<IBtebResultSubject>({
+  code: { type: String, maxlength: 50 },
+  name: { type: String, maxlength: 300 },
+  grade: { type: String, maxlength: 20 },
+  gpa: { type: Number }
+}, { _id: false });
+
+const schema = new Schema<IBtebResultRecord>({
+  resultFileId: { type: Schema.Types.ObjectId, ref: 'BtebResultFile', required: true },
+  curriculumSlug: { type: String, trim: true, lowercase: true, maxlength: 100, index: true },
+  examYear: { type: Number, index: true },
+  semester: { type: Number },
+  examSession: { type: String, trim: true, maxlength: 100 },
+  roll: { type: String, required: true, trim: true, maxlength: 50 },
+  registrationNo: { type: String, trim: true, maxlength: 50 },
+  name: { type: String, trim: true, maxlength: 300 },
+  fatherName: { type: String, trim: true, maxlength: 300 },
+  motherName: { type: String, trim: true, maxlength: 300 },
+  institute: { type: String, trim: true, maxlength: 300 },
+  technology: { type: String, trim: true, maxlength: 300 },
+  cgpa: { type: Number, min: 0, max: 4 },
+  gpa: { type: Number, min: 0, max: 4 },
+  status: { type: String, enum: ['pass', 'fail', 'refer', 'unknown'] },
+  subjects: { type: [subjectSchema], default: [] },
+  sourceUrl: { type: String, maxlength: 1000 },
+  deletedAt: { type: Date, default: null }
+}, { timestamps: true });
+
+schema.index({ resultFileId: 1, roll: 1 }, { unique: true });
+schema.index({ curriculumSlug: 1, examYear: 1, semester: 1, roll: 1 });
+schema.index({ registrationNo: 1 });
+
+export const BtebResultRecord = mongoose.model<IBtebResultRecord>('BtebResultRecord', schema);

@@ -1,0 +1,124 @@
+import { z } from 'zod';
+
+export const idParam = z.object({ id: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid id') });
+
+const urlish = z.string().trim().min(1).max(1000);
+
+/* ---- Sources ---- */
+export const sourceBodySchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  kind: z.enum(['notices', 'results']),
+  baseUrl: urlish,
+  listUrls: z.array(urlish).max(50).default([]),
+  enabled: z.boolean().default(true),
+  checkIntervalMinutes: z.number().int().min(15).max(10080).default(180)
+});
+
+export const sourceUpdateSchema = sourceBodySchema.partial();
+
+/* ---- Curriculums ---- */
+export const curriculumBodySchema = z.object({
+  slug: z.string().trim().min(1).max(100).regex(/^[a-z0-9-]+$/, 'Lowercase letters, numbers and dashes only'),
+  name: z.string().trim().min(1).max(200),
+  examinationType: z.string().trim().max(200).optional(),
+  resultCategory: z.string().trim().max(200).optional(),
+  semesters: z.array(z.number().int().min(1).max(12)).max(12).default([]),
+  enabled: z.boolean().default(true)
+});
+
+export const curriculumUpdateSchema = curriculumBodySchema.partial().omit({ slug: true });
+
+/* ---- Notices ---- */
+export const noticeListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  category: z.string().trim().max(50).optional(),
+  status: z.enum(['pending', 'published', 'rejected']).optional(),
+  q: z.string().trim().max(200).optional()
+});
+
+/* ---- Result files ---- */
+export const resultListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  curriculumSlug: z.string().trim().max(100).optional(),
+  examYear: z.coerce.number().int().optional(),
+  status: z.enum(['pending', 'processing', 'processed', 'failed', 'review']).optional()
+});
+
+/* ---- Result records (admin browse) ---- */
+export const recordListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  curriculumSlug: z.string().trim().max(100).optional(),
+  examYear: z.coerce.number().int().optional(),
+  semester: z.coerce.number().int().optional(),
+  roll: z.string().trim().max(50).optional(),
+  registrationNo: z.string().trim().max(50).optional(),
+  resultFileId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional()
+});
+
+/* ---- Ingest from Python service (service-token protected) ---- */
+export const noticeIngestSchema = z.object({
+  title: z.string().trim().min(1).max(500),
+  category: z.enum([
+    'result_notice', 'examination_notice', 'admission_notice', 'registration_notice',
+    'form_fillup_notice', 'academic_notice', 'rescrutiny_notice', 'other_official_notice'
+  ]),
+  sourceUrl: urlish,
+  pdfUrl: urlish.optional(),
+  pdfSha256: z.string().max(64).optional(),
+  publishedAt: z.coerce.date().optional(),
+  department: z.string().trim().max(200).optional()
+});
+
+export const resultFileIngestSchema = z.object({
+  sourceUrl: urlish,
+  sha256: z.string().trim().min(32).max(64),
+  fileName: z.string().trim().max(300).optional(),
+  sizeBytes: z.number().int().min(0).optional(),
+  curriculumSlug: z.string().trim().max(100).optional(),
+  examYear: z.number().int().min(2000).max(2100).optional(),
+  semester: z.number().int().min(1).max(12).optional(),
+  examSession: z.string().trim().max(100).optional(),
+  resultType: z.enum(['regular', 'rescrutiny', 'revised', 'other']).default('regular')
+});
+
+export const resultRecordIngestSchema = z.object({
+  resultFileId: z.string().regex(/^[0-9a-fA-F]{24}$/),
+  roll: z.string().trim().min(1).max(50),
+  registrationNo: z.string().trim().max(50).optional(),
+  name: z.string().trim().max(300).optional(),
+  fatherName: z.string().trim().max(300).optional(),
+  motherName: z.string().trim().max(300).optional(),
+  institute: z.string().trim().max(300).optional(),
+  technology: z.string().trim().max(300).optional(),
+  cgpa: z.number().min(0).max(4).optional(),
+  gpa: z.number().min(0).max(4).optional(),
+  status: z.enum(['pass', 'fail', 'refer', 'unknown']).optional(),
+  subjects: z.array(z.object({
+    code: z.string().trim().max(50).optional(),
+    name: z.string().trim().max(300).optional(),
+    grade: z.string().trim().max(20).optional(),
+    gpa: z.number().min(0).max(4).optional()
+  })).max(100).default([])
+});
+
+export const bulkRecordsIngestSchema = z.object({
+  records: z.array(resultRecordIngestSchema).min(1).max(5000)
+});
+
+/* ---- Historical import jobs ---- */
+export const importJobBodySchema = z.object({
+  kind: z.enum(['notices', 'results']),
+  filters: z.object({
+    curriculumSlug: z.string().trim().max(100).optional(),
+    examYear: z.number().int().min(2000).max(2100).optional(),
+    semester: z.number().int().min(1).max(12).optional(),
+    sourceId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional()
+  }).default({})
+});
+
+export const importJobStatusSchema = z.object({
+  status: z.enum(['running', 'paused', 'failed'])
+});

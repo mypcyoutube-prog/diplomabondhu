@@ -21,6 +21,7 @@ import { communityRoutes } from './modules/community/community.routes';
 import { notificationsRoutes } from './modules/notifications/notifications.routes';
 import { bannersRoutes } from './modules/banners/banners.routes';
 import { homePublicRoutes } from './modules/home/home.routes';
+import { btebAdminRoutes } from './modules/bteb/bteb.routes';
 import { resultsRoutes } from './modules/results/results.routes';
 import { errorHandler, notFoundHandler } from './middlewares/error-handler';
 import { searchRoutes } from './modules/search/search.routes';
@@ -110,6 +111,7 @@ export function createApp(env: Env) {
   api.use('/ai', aiRoutes(env));
   api.use('/export', exportRoutes(env));
   api.use('/admin', adminRoutes(env));
+  api.use('/bteb/admin', btebAdminRoutes(env));
   app.use('/api/v1', api);
 
   app.use(notFoundHandler);

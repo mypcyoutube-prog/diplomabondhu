@@ -1,0 +1,52 @@
+import mongoose, { Schema } from 'mongoose';
+
+/**
+ * Historical import job (old notices / old result PDFs). Supports
+ * start / pause / resume / retry via `status` + `cursor`, and reports honest
+ * progress — never a fake completion.
+ */
+export interface IBtebImportJob extends mongoose.Document {
+  kind: 'notices' | 'results';
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'failed';
+  totalItems?: number;
+  processedItems?: number;
+  newItems?: number;
+  duplicateItems?: number;
+  failedItems?: number;
+  cursor?: string;
+  filters: {
+    curriculumSlug?: string;
+    examYear?: number;
+    semester?: number;
+    sourceId?: mongoose.Types.ObjectId;
+  };
+  startedAt?: Date;
+  finishedAt?: Date;
+  error?: string;
+  triggeredBy: 'admin' | 'manual';
+  createdBy?: mongoose.Types.ObjectId;
+}
+
+const schema = new Schema<IBtebImportJob>({
+  kind: { type: String, enum: ['notices', 'results'], required: true, index: true },
+  status: { type: String, enum: ['queued', 'running', 'paused', 'completed', 'failed'], required: true, index: true },
+  totalItems: { type: Number, default: 0 },
+  processedItems: { type: Number, default: 0 },
+  newItems: { type: Number, default: 0 },
+  duplicateItems: { type: Number, default: 0 },
+  failedItems: { type: Number, default: 0 },
+  cursor: { type: String, maxlength: 1000 },
+  filters: {
+    curriculumSlug: { type: String, trim: true, lowercase: true, maxlength: 100 },
+    examYear: { type: Number },
+    semester: { type: Number },
+    sourceId: { type: Schema.Types.ObjectId, ref: 'BtebSource' }
+  },
+  startedAt: Date,
+  finishedAt: Date,
+  error: { type: String, maxlength: 2000 },
+  triggeredBy: { type: String, enum: ['admin', 'manual'], default: 'admin' },
+  createdBy: { type: Schema.Types.ObjectId, ref: 'User' }
+}, { timestamps: true, optimisticConcurrency: true });
+
+export const BtebImportJob = mongoose.model<IBtebImportJob>('BtebImportJob', schema);
