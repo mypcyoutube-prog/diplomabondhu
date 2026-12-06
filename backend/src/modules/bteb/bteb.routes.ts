@@ -9,7 +9,7 @@ import { PERMISSIONS } from '../../core/permissions';
 import { writeAudit } from '../../models/audit-log.model';
 import * as svc from './bteb.service';
 import {
-  curriculumBodySchema, curriculumUpdateSchema, idParam, importJobBodySchema, importJobStatusSchema,
+  btebSearchQuerySchema, curriculumBodySchema, curriculumUpdateSchema, idParam, importJobBodySchema, importJobStatusSchema,
   noticeListQuerySchema, recordListQuerySchema, resultListQuerySchema, sourceBodySchema, sourceUpdateSchema
 } from './bteb.schemas';
 
@@ -159,6 +159,32 @@ export function btebAdminRoutes(env: Env) {
     try {
       const { items, meta } = await svc.listProcessingErrors(1, 50, false);
       return ok(res, { items }, 200, meta);
+    } catch (err) { next(err); }
+  });
+
+  return router;
+}
+
+/**
+ * Student-facing BTEB official result search (Phase D). Requires a signed-in
+ * account but no admin permission — results are personal data, so access is
+ * authenticated; only extracted official records are returned.
+ */
+export function btebPublicRoutes(env: Env) {
+  const router = Router();
+  router.use(requireAuth(env.JWT_ACCESS_SECRET));
+
+  router.get('/search', validate({ query: btebSearchQuerySchema }), async (req, res, next) => {
+    try {
+      const q = (req as unknown as Validated<{ roll: string; registrationNo?: string; page: number; limit: number }>).validatedQuery!;
+      const { items, meta } = await svc.searchRecords({ roll: q.roll, registrationNo: q.registrationNo, page: q.page, limit: q.limit });
+      return ok(res, { items }, 200, meta);
+    } catch (err) { next(err); }
+  });
+
+  router.get('/meta', async (_req, res, next) => {
+    try {
+      return ok(res, await svc.searchMeta());
     } catch (err) { next(err); }
   });
 

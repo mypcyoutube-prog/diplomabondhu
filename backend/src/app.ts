@@ -23,6 +23,7 @@ import { bannersRoutes } from './modules/banners/banners.routes';
 import { homePublicRoutes } from './modules/home/home.routes';
 import { btebAdminRoutes } from './modules/bteb/bteb.routes';
 import { btebIngestRoutes } from './modules/bteb/bteb.ingest.routes';
+import { btebPublicRoutes } from './modules/bteb/bteb.routes';
 import { resultsRoutes } from './modules/results/results.routes';
 import { errorHandler, notFoundHandler } from './middlewares/error-handler';
 import { searchRoutes } from './modules/search/search.routes';
@@ -114,6 +115,7 @@ export function createApp(env: Env) {
   api.use('/admin', adminRoutes(env));
   api.use('/bteb/admin', btebAdminRoutes(env));
   api.use('/bteb/ingest', btebIngestRoutes(env));
+  api.use('/bteb', btebPublicRoutes(env));
   app.use('/api/v1', api);
 
   app.use(notFoundHandler);

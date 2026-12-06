@@ -22,6 +22,7 @@ import '../../features/gpa/screens/gpa_hub_screen.dart';
 import '../../features/home/screens/home_screen.dart';
 import '../../features/library/screens/bookmarks_screen.dart';
 import '../../features/library/screens/library_screen.dart';
+import '../../features/results/screens/bteb_result_search_screen.dart';
 import '../../features/results/screens/result_checker_screen.dart';
 import '../../features/results/screens/result_tab_screen.dart';
 import '../../features/notices/screens/notices_screen.dart';
@@ -144,6 +145,10 @@ final rootRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/results/checker',
         builder: (context, state) => const ResultCheckerScreen(),
+      ),
+      GoRoute(
+        path: '/results/bteb-search',
+        builder: (context, state) => const BtebResultSearchScreen(),
       ),
       GoRoute(
         path: '/subjects',

@@ -79,7 +79,15 @@ class _ResultTabScreenState extends ConsumerState<ResultTabScreen> {
     final roll = user?.academic?.roll ?? '';
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.resultTab)),
+      appBar: AppBar(
+        title: Text(l10n.resultTab),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.verified_rounded),
+            onPressed: () => context.push('/results/bteb-search'),
+          ),
+        ],
+      ),
       body: RefreshIndicator(
         onRefresh: () async {
           _checkedRoll = '';

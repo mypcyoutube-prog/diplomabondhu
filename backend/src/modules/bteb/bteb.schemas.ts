@@ -165,3 +165,11 @@ export const importJobBodySchema = z.object({
 export const importJobStatusSchema = z.object({
   status: z.enum(['running', 'paused', 'failed'])
 });
+
+/* ---- Student-facing official result search (Phase D) ---- */
+export const btebSearchQuerySchema = z.object({
+  roll: z.string().trim().min(1).max(20),
+  registrationNo: z.string().trim().max(50).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20)
+});

@@ -261,3 +261,68 @@ export async function listProcessingErrors(page: number, limit: number, resolved
   if (resolved !== undefined) filter.resolved = resolved;
   return paginate(BtebProcessingError, filter, page, limit);
 }
+
+/* ---- Student-facing official result search (Phase D) ---- */
+
+export interface BtebSearchOptions {
+  roll: string;
+  registrationNo?: string;
+  page: number;
+  limit: number;
+}
+
+export interface BtebExamInfo {
+  sourceUrl: string;
+  resultType: string;
+  curriculumSlug?: string;
+  examYear?: number;
+  semester?: number;
+  examSession?: string;
+}
+
+/**
+ * Search the extracted official BTEB result records by roll (and optionally
+ * registration number). Each hit carries the real exam metadata of the
+ * gazette it came from — nothing is invented; fields absent from the source
+ * PDF stay absent in the response.
+ */
+export async function searchRecords(opts: BtebSearchOptions) {
+  const filter: FilterQuery<IBtebResultRecord> = { roll: opts.roll };
+  if (opts.registrationNo) filter.registrationNo = opts.registrationNo;
+  const { items, meta } = await paginate(BtebResultRecord, filter, opts.page, opts.limit, { createdAt: -1 });
+  const fileIds = [...new Set((items as IBtebResultRecord[]).map((r) => String(r.resultFileId)))];
+  const files = await BtebResultFile.find({ _id: { $in: fileIds }, deletedAt: null }).lean();
+  const fileMap = new Map(files.map((f) => [String(f._id), f]));
+  const enriched = (items as IBtebResultRecord[]).map((r) => {
+    const f = fileMap.get(String(r.resultFileId));
+    const exam: BtebExamInfo | null = f
+      ? {
+          sourceUrl: f.sourceUrl,
+          resultType: f.resultType,
+          curriculumSlug: f.curriculumSlug,
+          examYear: f.examYear,
+          semester: f.semester,
+          examSession: f.examSession,
+        }
+      : null;
+    return { ...r, exam };
+  });
+  return { items: enriched, meta };
+}
+
+/**
+ * Real search-form metadata: configured curriculums (DB) and the exam years
+ * that actually exist in the imported official gazettes (DB) — no hardcoded
+ * values, no fake options.
+ */
+export async function searchMeta() {
+  const curriculums = await BtebCurriculum.find({ deletedAt: null })
+    .sort({ slug: 1 })
+    .select({ slug: 1, name: 1, _id: 0 })
+    .lean();
+  const years = await BtebResultFile.distinct('examYear', { deletedAt: null, examYear: { $ne: null } });
+  return {
+    curriculums: curriculums.map((c) => ({ slug: c.slug, name: c.name })),
+    examYears: (years as number[]).sort((a, b) => b - a),
+  };
+}
