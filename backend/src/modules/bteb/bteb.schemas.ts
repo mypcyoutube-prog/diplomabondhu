@@ -108,6 +108,21 @@ export const bulkRecordsIngestSchema = z.object({
   records: z.array(resultRecordIngestSchema).min(1).max(5000)
 });
 
+/* ---- Sync job ingest from Python monitor ---- */
+export const syncJobIngestSchema = z.object({
+  kind: z.enum(['notices', 'results']),
+  status: z.enum(['success', 'failed']),
+  startedAt: z.coerce.date(),
+  finishedAt: z.coerce.date().optional(),
+  sourceId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
+  itemsFound: z.number().int().min(0).optional(),
+  itemsNew: z.number().int().min(0).optional(),
+  itemsDuplicate: z.number().int().min(0).optional(),
+  error: z.string().trim().max(2000).optional(),
+  triggeredBy: z.enum(['cron', 'admin', 'manual']).default('cron'),
+  logs: z.array(z.string().max(500)).max(200).optional()
+});
+
 /* ---- Historical import jobs ---- */
 export const importJobBodySchema = z.object({
   kind: z.enum(['notices', 'results']),

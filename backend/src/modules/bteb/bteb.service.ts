@@ -175,6 +175,10 @@ export async function listSyncJobs(page: number, limit: number) {
   return paginate(BtebSyncJob, {}, page, limit);
 }
 
+export async function createSyncJob(body: Partial<IBtebSyncJob>): Promise<IBtebSyncJob> {
+  return BtebSyncJob.create(body as unknown as Partial<IBtebSyncJob>);
+}
+
 /* ---- Import jobs ---- */
 export async function listImportJobs(page: number, limit: number) {
   return paginate(BtebImportJob, {}, page, limit);

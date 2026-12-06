@@ -28,13 +28,18 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo import MongoClient, ASCENDING
 
 from .parser import parse_pdf, to_batch
+from . import bteb_monitor
 
 BATCH_DIR = Path(os.environ.get("RESULT_BATCH_DIR", "/tmp/result-batches"))
 BATCH_DIR.mkdir(parents=True, exist_ok=True)
 
 MONGO_URI = os.environ.get("MONGODB_URI", "mongodb://127.0.0.1:27017/")
 RESULTS_DB = os.environ.get("RESULTS_DB", "results_db")
+APP_DB = os.environ.get("APP_DB", "diplomabondhu")
 SERVICE_TOKEN = os.environ.get("RESULT_SERVICE_TOKEN", "")
+# Node backend base URL the monitor publishes notices/results through.
+NODE_API_URL = os.environ.get("NODE_API_URL", "http://127.0.0.1:4100")
+BTEB_MONITOR_ENABLED = os.environ.get("BTEB_MONITOR_ENABLED", "true").lower() != "false"
 
 app = FastAPI(title="DiplomaBondhu result-service", version="0.1.0")
 bearer = HTTPBearer(auto_error=False)
@@ -64,6 +69,35 @@ def db():
 @app.get("/health")
 def health():
     return {"ok": True, "service": "result-service"}
+
+
+# ---- BTEB automation (Phase B) --------------------------------------------
+
+@app.on_event("startup")
+def _start_bteb_scheduler() -> None:
+    if not BTEB_MONITOR_ENABLED or not SERVICE_TOKEN:
+        return
+    try:
+        scheduler = bteb_monitor.build_scheduler(MONGO_URI, NODE_API_URL, SERVICE_TOKEN, APP_DB)
+        scheduler.start()
+    except Exception:  # monitoring must never block service startup
+        import logging
+        logging.getLogger("bteb_monitor").exception("failed to start BTEB scheduler")
+
+
+@app.on_event("shutdown")
+def _stop_bteb_scheduler() -> None:
+    bteb_monitor.shutdown_scheduler()
+
+
+@app.post("/sync/notices")
+def sync_notices_now(_: None = Depends(require_service_token)):
+    """Manual 'Sync Now' trigger — runs one full notice sync across all
+    enabled notice sources and returns the honest per-source outcome."""
+    scheduler = bteb_monitor.get_scheduler()
+    if scheduler is None:
+        raise HTTPException(status_code=503, detail="BTEB monitor is not running")
+    return {"triggeredBy": "manual", "results": scheduler.sync_all_once(triggered_by="manual")}
 
 
 def _run_parse(
