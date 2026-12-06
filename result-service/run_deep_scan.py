@@ -59,8 +59,14 @@ def find_notices_db(client: MongoClient) -> str:
     raise SystemExit("ERROR: no database with a 'btebnotices' collection found")
 
 
-def create_deep_scan_job(client: MongoClient, db_name: str, results_page: bool = False) -> str:
+def create_deep_scan_job(client: MongoClient, db_name: str, results_page: bool = False,
+                         min_year: int | None = None) -> str:
     now = datetime.datetime.now(datetime.timezone.utc)
+    filters = ({"resultsPage": True} if results_page
+               else {"reparse": False, "deepScan": True})
+    if results_page and min_year is not None:
+        # Quota guard: only walk gazettes from this year onwards.
+        filters["minYear"] = min_year
     doc = {
         "kind": "results",
         "status": "queued",
@@ -69,8 +75,7 @@ def create_deep_scan_job(client: MongoClient, db_name: str, results_page: bool =
         "newItems": 0,
         "duplicateItems": 0,
         "failedItems": 0,
-        "filters": ({"resultsPage": True} if results_page
-                    else {"reparse": False, "deepScan": True}),
+        "filters": filters,
         "triggeredBy": "admin",
         "createdAt": now,
         "updatedAt": now,
@@ -164,6 +169,8 @@ def main() -> int:
                     help="roll number to look up after the import (repeatable; default: 712990)")
     ap.add_argument("--service", default=os.environ.get("RESULT_SERVICE_URL", DEFAULT_SERVICE))
     ap.add_argument("--max-wait", type=int, default=4 * 60, help="max minutes to wait")
+    ap.add_argument("--min-year", type=int, default=None,
+                    help="results-page mode: only import gazettes from this exam year onwards")
     ap.add_argument("--results-page", action="store_true",
                     help="import the official 2019-2026 gazettes from bteb.gov.bd's "
                          "results page (Drive folders + direct PDFs) instead of "
@@ -183,8 +190,11 @@ def main() -> int:
     records_before = count_records(client, db_name)
     _out(f"records before: {records_before}")
 
-    job_id = create_deep_scan_job(client, db_name, results_page=args.results_page)
-    _out(f"job created: {job_id}  (mode: {'results-page 2019-2026 gazettes' if args.results_page else 'notice deep-scan'})")
+    job_id = create_deep_scan_job(client, db_name, results_page=args.results_page,
+                                  min_year=args.min_year)
+    mode = ("results-page " + (f"{args.min_year}-now gazettes" if args.min_year
+                               else "2019-2026 gazettes")) if args.results_page else "notice deep-scan"
+    _out(f"job created: {job_id}  (mode: {mode})")
 
     trigger_service(args.service, token, job_id)
     _out("import started — watching progress (walking the official BTEB results page)..." if args.results_page else "import started — watching progress (deep scan of every notice PDF)...")

@@ -176,7 +176,9 @@ export const importJobBodySchema = z.object({
     deepScan: z.boolean().optional(),
     // Walk the official results page: 2019–2026 diploma gazettes published as
     // Drive folders + direct PDFs on bteb.gov.bd's "ফলাফল" page.
-    resultsPage: z.boolean().optional()
+    resultsPage: z.boolean().optional(),
+    // Quota guard: only import gazettes from this exam year onwards.
+    minYear: z.number().int().min(2000).max(2100).optional()
   }).default({})
 });
 

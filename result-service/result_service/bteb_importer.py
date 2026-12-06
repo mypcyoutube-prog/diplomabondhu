@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -250,10 +251,21 @@ class BtebImporter:
     # Official results-page import (2019–2026 gazettes: Drive + direct PDFs)
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _title_year(title: str) -> int | None:
+        """Latest 4-digit exam year mentioned in a results-page item title
+        (folder paths may also carry regulation years, hence max())."""
+        years = [int(y) for y in re.findall(r"\b(20[0-2]\d)\b", title or "")]
+        return max(years) if years else None
+
     def _run_results_page(self, job_id: str, job: dict[str, Any],
                           controls: _JobControls) -> dict[str, Any]:
         filters = job.get("filters") or {}
         reparse = bool(filters.get("reparse"))
+        # Optional quota guard: only import gazettes from this year onwards
+        # (older years stay re-importable later — the source PDFs never move).
+        min_year = filters.get("minYear")
+        min_year = int(min_year) if isinstance(min_year, (int, float)) else None
         counts = {"itemsFound": 0, "itemsNew": 0, "itemsDuplicate": 0,
                   "failedItems": 0, "skippedItems": 0, "recordsInserted": 0,
                   "errors": []}
@@ -278,6 +290,15 @@ class BtebImporter:
                 if item.url == resume_cursor:
                     skipping = False  # resume AFTER the cursor item
                 continue
+            if min_year is not None:
+                year = self._title_year(item.title)
+                if year is not None and year < min_year:
+                    counts["skippedItems"] += 1
+                    log.info("results page: gazette from %s is below minYear %s, "
+                             "skipped: %s", year, min_year, item.url)
+                    self._progress(job_id, cursor=item.url)
+                    self._progress_counts(job_id, counts)
+                    continue
             try:
                 self._import_one_results_page_pdf(item, counts, reparse=reparse)
             except Exception as exc:

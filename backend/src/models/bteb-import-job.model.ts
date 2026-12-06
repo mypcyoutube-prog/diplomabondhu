@@ -24,6 +24,8 @@ export interface IBtebImportJob extends mongoose.Document {
     // Official results-page mode: walk bteb.gov.bd's "ফলাফল" page (Drive
     // folders + direct PDFs, 2019–2026 gazettes) instead of notice PDFs.
     resultsPage?: boolean;
+    // Quota guard: only import gazettes from this exam year onwards.
+    minYear?: number;
   };
   startedAt?: Date | null;
   finishedAt?: Date | null;
@@ -51,7 +53,9 @@ const schema = new Schema<IBtebImportJob>({
     // result_notice items — real gazettes often attach to other notices.
     deepScan: { type: Boolean, default: false },
     // Walk the official results page (2019–2026 gazettes on Drive/direct PDFs).
-    resultsPage: { type: Boolean, default: false }
+    resultsPage: { type: Boolean, default: false },
+    // Quota guard: only import gazettes from this exam year onwards.
+    minYear: { type: Number }
   },
   startedAt: Date,
   finishedAt: Date,
