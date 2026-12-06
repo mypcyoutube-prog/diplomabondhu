@@ -14,6 +14,10 @@ Pillow>=10.0
 rapidocr>=3.4
 onnxruntime; python_version < "3.15"
 openvino; python_version >= "3.15"
+# pyclipper (a RapidOCR dependency) has no wheels for Python >=3.15 and its
+# sdist needs MSVC — this pure-Python stand-in (name: pyclipper) satisfies
+# the dependency there instead. parser.py also auto-loads it at runtime.
+file:./vendor/pyclipper-shim; python_version >= "3.15"
 python-multipart>=0.0.9
 reportlab>=4.0
 pytest>=8.0

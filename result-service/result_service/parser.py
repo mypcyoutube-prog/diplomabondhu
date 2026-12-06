@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import threading
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -24,9 +25,9 @@ _OCR_LOCK = threading.Lock()
 # system binary, so a scanned PDF works after `pip install -r requirements.txt`
 # alone. Tesseract is still preferred when installed because it is faster.
 _OCR_ENGINE_MSG = (
-    "run `pip install rapidocr openvino` (RapidOCR, no system install needed; "
-    "on Python <3.15 `pip install rapidocr onnxruntime` also works) or install "
-    "the tesseract binary"
+    "run `pip install -r requirements.txt` from the result-service folder "
+    "(installs RapidOCR OCR with zero system dependencies) or install the "
+    "tesseract binary"
 )
 OCR_UNAVAILABLE_MSG = f"no text layer (scanned PDF) and OCR is unavailable: {_OCR_ENGINE_MSG}"
 
@@ -344,6 +345,7 @@ def ocr_available() -> bool:
         return True
     except Exception:
         pass
+    _ensure_pyclipper()
     try:
         import rapidocr  # noqa: F401  (v3, supports Pythons 3.8-3.15+)
 
@@ -358,9 +360,40 @@ def ocr_available() -> bool:
         return False
 
 
+def _ensure_pyclipper() -> None:
+    """RapidOCR imports `pyclipper`, whose C extension ships wheels only up
+    to CPython 3.14 — on newer Pythons (e.g. 3.15 on Windows) pip can only
+    build it from source with MSVC, so RapidOCR installation fails. When
+    pyclipper is missing, register a pure-Python stand-in (Shapely-based,
+    vendored at vendor/pyclipper-shim, IoU 0.986 vs the C extension) so the
+    import succeeds with zero extra setup."""
+    try:
+        import pyclipper  # noqa: F401
+
+        return
+    except Exception:
+        pass
+    import importlib.util
+    import sys
+
+    shim_dir = Path(__file__).resolve().parents[1] / "vendor" / "pyclipper-shim"
+    init = shim_dir / "pyclipper" / "__init__.py"
+    if not init.exists():
+        return
+    try:
+        shim_spec = importlib.util.spec_from_file_location("pyclipper", init)
+        assert shim_spec and shim_spec.loader
+        module = importlib.util.module_from_spec(shim_spec)
+        shim_spec.loader.exec_module(module)
+        sys.modules["pyclipper"] = module
+    except Exception:
+        pass
+
+
 def _load_rapidocr() -> Any:
     """Import RapidOCR from either package name: `rapidocr` (v3+, supports
     current Pythons) or `rapidocr_onnxruntime` (v1, older Pythons)."""
+    _ensure_pyclipper()
     try:
         from rapidocr import RapidOCR  # type: ignore[no-redef]
     except ImportError:

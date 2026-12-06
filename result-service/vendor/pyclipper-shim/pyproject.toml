@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyclipper"
+version = "1.4.1"
+description = "Pure-Python stand-in for the pyclipper C extension (only the subset RapidOCR uses), for Pythons where pyclipper ships no wheels (e.g. 3.15+ Windows)."
+requires-python = ">=3.9"
+dependencies = ["Shapely>=1.7.1"]
+
+[tool.setuptools]
+packages = ["pyclipper"]
