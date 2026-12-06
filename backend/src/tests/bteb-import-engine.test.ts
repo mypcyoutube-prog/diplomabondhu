@@ -123,4 +123,16 @@ describe('BTEB import engine endpoints (Phase C)', () => {
     expect(res.status).toBe(201);
     expect(res.body.data.job.filters).toMatchObject({ deepScan: true });
   });
+
+  it('persists the resultsPage filter so the Python importer walks the official results page', async () => {
+    await createJob(); // creates the admin user
+    const login = await request(app).post('/api/v1/auth/login')
+      .send({ email: 'bteb-admin@d.com', password: 'AdminPass123' });
+    const at = login.body.data.accessToken as string;
+    const res = await request(app).post('/api/v1/bteb/admin/import-jobs')
+      .set('Authorization', `Bearer ${at}`)
+      .send({ kind: 'results', filters: { resultsPage: true } });
+    expect(res.status).toBe(201);
+    expect(res.body.data.job.filters).toMatchObject({ resultsPage: true });
+  });
 });

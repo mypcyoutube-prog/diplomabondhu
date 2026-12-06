@@ -34,6 +34,7 @@ from typing import Any
 
 from . import bteb_monitor
 from .bteb_monitor import BtebFetcher, NodeIngestClient, SourceConfig, canonical_list_url, paginated_url
+from . import bteb_results_page as results_page
 from . import parser as parser_module
 from .parser import normalize_status, parse_pdf
 
@@ -194,12 +195,19 @@ class BtebImporter:
     # Historical RESULT PDFs import
     # ------------------------------------------------------------------ #
     def _run_results(self, job_id: str, job: dict[str, Any], controls: _JobControls) -> dict[str, Any]:
+        filters = job.get("filters") or {}
+        # Official results page mode: the board's own "ফলাফল" static page hosts
+        # the 2019–2026 diploma gazette PDFs (Drive folders + direct PDFs).
+        # These gazettes are not attached to notices, so the notice-based flow
+        # below can never find them — walk the results page instead. Checked
+        # BEFORE the Mongo-backed notice discovery (which needs a live DB).
+        if bool(filters.get("resultsPage")):
+            return self._run_results_page(job_id, job, controls)
         notices = self._discover_result_notices(job)
         total = len(notices)
         resume_cursor = job.get("cursor")
         skipping = bool(resume_cursor)
 
-        filters = job.get("filters") or {}
         reparse = bool(filters.get("reparse"))
         # Deep scan: probe EVERY notice PDF for gazette content (any category),
         # because real result gazettes are often attached to notices that are
@@ -237,6 +245,144 @@ class BtebImporter:
         summary = {**counts, "status": status, "importJobId": job_id}
         log.info("results history import finished: %s", summary)
         return summary
+
+    # ------------------------------------------------------------------ #
+    # Official results-page import (2019–2026 gazettes: Drive + direct PDFs)
+    # ------------------------------------------------------------------ #
+
+    def _run_results_page(self, job_id: str, job: dict[str, Any],
+                          controls: _JobControls) -> dict[str, Any]:
+        filters = job.get("filters") or {}
+        reparse = bool(filters.get("reparse"))
+        counts = {"itemsFound": 0, "itemsNew": 0, "itemsDuplicate": 0,
+                  "failedItems": 0, "skippedItems": 0, "recordsInserted": 0,
+                  "errors": []}
+
+        try:
+            items = results_page.discover_result_pdfs(
+                self.fetcher,
+                progress=lambda msg: log.info("results page discovery: %s", msg))
+        except Exception as exc:
+            self._progress(job_id, status="failed", error=f"discovery failed: {exc}"[:2000],
+                           finishedAt=_utcnow().isoformat())
+            return {"status": "failed", "importJobId": job_id,
+                    "error": f"discovery failed: {exc}"}
+        counts["itemsFound"] = len(items)
+        self._progress(job_id, totalItems=len(items))
+
+        resume_cursor = job.get("cursor")
+        skipping = bool(resume_cursor)
+        for item in items:
+            self._check_pause(job_id, controls)
+            if skipping:
+                if item.url == resume_cursor:
+                    skipping = False  # resume AFTER the cursor item
+                continue
+            try:
+                self._import_one_results_page_pdf(item, counts, reparse=reparse)
+            except Exception as exc:
+                counts["failedItems"] += 1
+                counts["errors"].append(f"{item.url}: {exc}")
+                self.ingest.record_processing_error(
+                    stage="import", message=str(exc)[:2000], import_job_id=job_id)
+            self._progress(job_id, cursor=item.url)
+            self._progress_counts(job_id, counts)
+
+        status = "completed" if counts["failedItems"] == 0 else "failed"
+        self._progress(job_id, status=status, error="; ".join(counts["errors"])[:2000] or None,
+                       finishedAt=_utcnow().isoformat())
+        summary = {**counts, "status": status, "importJobId": job_id}
+        log.info("results-page import finished: %s", summary)
+        return summary
+
+    def _import_one_results_page_pdf(self, item, counts: dict[str, Any],
+                                     reparse: bool = False) -> None:
+        """Download, probe, register and parse one PDF from the results page.
+
+        Like deep-scan probe mode, a non-gazette PDF (rescrutiny roll lists,
+        instruction letters) is skipped WITHOUT becoming a result file.
+        Dedup is idempotent on (sha256 | sourceUrl) via the Node ingest API.
+        """
+        data = results_page.download_result_pdf(self.fetcher, item)
+        if len(data) > self.max_pdf_bytes:
+            raise ValueError(f"pdf too large ({len(data)} bytes)")
+        if not bteb_monitor.looks_like_pdf(data):
+            raise ValueError("downloaded file is not a PDF")
+        sha256 = bteb_monitor.sha256_of(data)
+
+        # Probe BEFORE registering so skipped files never pollute the DB.
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        try:
+            tmp.write(data)
+            tmp.close()
+            if not parser_module.gazette_probe(tmp.name):
+                counts["skippedItems"] += 1
+                log.info("results page: PDF is not a gazette, skipped: %s", item.url)
+                return
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+
+        action, result_file_id = self.ingest.ingest_result_file(
+            source_url=item.url, sha256=sha256)
+        duplicate = action == "duplicate"
+        if duplicate:
+            counts["itemsDuplicate"] += 1
+            if not reparse:
+                return
+        else:
+            counts["itemsNew"] += 1
+
+        if result_file_id:
+            try:
+                self.ingest.update_result_file_status(result_file_id, status="processing")
+            except Exception:
+                log.warning("failed to mark result file %s as processing", result_file_id,
+                            exc_info=True)
+
+        parse_result = self._parse_pdf_bytes(data)
+
+        def _finish_status() -> None:
+            if not result_file_id:
+                return
+            try:
+                if parse_result.records:
+                    self.ingest.update_result_file_status(
+                        result_file_id, status="processed", record_count=len(parse_result.records))
+                else:
+                    reason = "; ".join(parse_result.warnings[:3]) or "parsed 0 student records"
+                    self.ingest.update_result_file_status(
+                        result_file_id, status="failed", record_count=0, error=reason)
+            except Exception:
+                log.warning("failed to report parse status for result file %s", result_file_id,
+                            exc_info=True)
+
+        records_payload = []
+        for rec in parse_result.records:
+            records_payload.append({
+                "resultFileId": result_file_id,
+                "roll": rec.roll,
+                **({"gpa": rec.gpa} if rec.gpa is not None else {}),
+                **({"cgpa": rec.cgpa} if rec.cgpa is not None else {}),
+                **({"registrationNo": rec.registration_no} if rec.registration_no else {}),
+                **({"name": rec.name} if rec.name else {}),
+                **({"institute": rec.institute} if rec.institute else {}),
+                **({"status": normalize_status(rec.status)} if normalize_status(rec.status) else {}),
+                "subjects": rec.subjects or [],
+                "raw": {"line": (rec.raw or {}).get("line", "")[:500],
+                        "sourceUrl": item.url},
+            })
+        inserted_total = 0
+        for i in range(0, len(records_payload), RECORD_BATCH_SIZE):
+            chunk = records_payload[i:i + RECORD_BATCH_SIZE]
+            if not chunk:
+                continue
+            result = self.ingest.ingest_records_bulk(chunk)
+            inserted_total += int(result.get("inserted", 0))
+        counts["recordsInserted"] += inserted_total
+        _finish_status()
 
     def _discover_result_notices(self, job: dict[str, Any]) -> list[dict[str, Any]]:
         from pymongo import MongoClient

@@ -59,7 +59,7 @@ def find_notices_db(client: MongoClient) -> str:
     raise SystemExit("ERROR: no database with a 'btebnotices' collection found")
 
 
-def create_deep_scan_job(client: MongoClient, db_name: str) -> str:
+def create_deep_scan_job(client: MongoClient, db_name: str, results_page: bool = False) -> str:
     now = datetime.datetime.now(datetime.timezone.utc)
     doc = {
         "kind": "results",
@@ -69,7 +69,8 @@ def create_deep_scan_job(client: MongoClient, db_name: str) -> str:
         "newItems": 0,
         "duplicateItems": 0,
         "failedItems": 0,
-        "filters": {"reparse": False, "deepScan": True},
+        "filters": ({"resultsPage": True} if results_page
+                    else {"reparse": False, "deepScan": True}),
         "triggeredBy": "admin",
         "createdAt": now,
         "updatedAt": now,
@@ -163,6 +164,10 @@ def main() -> int:
                     help="roll number to look up after the import (repeatable; default: 712990)")
     ap.add_argument("--service", default=os.environ.get("RESULT_SERVICE_URL", DEFAULT_SERVICE))
     ap.add_argument("--max-wait", type=int, default=4 * 60, help="max minutes to wait")
+    ap.add_argument("--results-page", action="store_true",
+                    help="import the official 2019-2026 gazettes from bteb.gov.bd's "
+                         "results page (Drive folders + direct PDFs) instead of "
+                         "deep-scanning the notice PDFs")
     args = ap.parse_args()
 
     here = Path(__file__).resolve().parent
@@ -178,8 +183,8 @@ def main() -> int:
     records_before = count_records(client, db_name)
     _out(f"records before: {records_before}")
 
-    job_id = create_deep_scan_job(client, db_name)
-    _out(f"job created: {job_id}")
+    job_id = create_deep_scan_job(client, db_name, results_page=args.results_page)
+    _out(f"job created: {job_id}  (mode: {'results-page 2019-2026 gazettes' if args.results_page else 'notice deep-scan'})")
 
     trigger_service(args.service, token, job_id)
     _out("import started — watching progress (deep scan of every notice PDF)...")

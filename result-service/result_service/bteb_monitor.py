@@ -26,7 +26,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin
@@ -658,12 +658,16 @@ class NoticeScheduler:
     """
 
     def __init__(self, monitor: BtebMonitor, mongo_uri: str, db_name: str = "diplomabondhu",
-                 min_interval_minutes: int = 15, backoff_cap_minutes: int = 24 * 60) -> None:
+                 min_interval_minutes: int = 15, backoff_cap_minutes: int = 24 * 60,
+                 results_scan_interval_minutes: int = 360,
+                 job_runner=None) -> None:
         self.monitor = monitor
         self.mongo_uri = mongo_uri
         self.db_name = db_name
         self.min_interval_minutes = min_interval_minutes
         self.backoff_cap_minutes = backoff_cap_minutes
+        self.results_scan_interval_minutes = results_scan_interval_minutes
+        self.job_runner = job_runner
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._backoff: dict[str, int] = {}
@@ -696,6 +700,26 @@ class NoticeScheduler:
                 results.append({"source": source.name, "status": "failed", "errors": [str(exc)]})
         return results
 
+    def _maybe_queue_results_page_job(self) -> str | None:
+        """Auto-scan the official results page: queue (and auto-run) a
+        results import job when the last one is older than the interval.
+        Catches newly published results AND later-published rescrutiny /
+        board-challenge correction gazettes — dedup keeps re-imports safe."""
+        from pymongo import MongoClient
+
+        try:
+            client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=10000)
+            try:
+                return queue_results_page_job_if_due(
+                    client, self.db_name,
+                    interval_minutes=self.results_scan_interval_minutes,
+                    job_runner=self.job_runner)
+            finally:
+                client.close()
+        except Exception:
+            log.exception("results page auto-scan check failed")
+            return None
+
     def _run(self) -> None:
         while not self._stop_event.is_set():
             started = time.monotonic()
@@ -704,6 +728,7 @@ class NoticeScheduler:
                 self._backoff.clear()
             except Exception:
                 log.exception("scheduler cycle failed")
+            self._maybe_queue_results_page_job()
             for source_id in list(self._backoff):
                 self._backoff[source_id] = min(self._backoff[source_id] * 2, self.backoff_cap_minutes)
             elapsed = time.monotonic() - started
@@ -718,12 +743,62 @@ class NoticeScheduler:
 _scheduler: NoticeScheduler | None = None
 
 
+def queue_results_page_job_if_due(client, db_name: str, *,
+                                  interval_minutes: int = 360,
+                                  now: datetime | None = None,
+                                  job_runner=None) -> str | None:
+    """Queue a results-page import job if none is active and the last one is
+    stale. Returns the new job id, or None when nothing was queued.
+
+    Job documents are operational state read/written by the importer
+    (filters/cursor/progress); creating one here keeps the cron path fully
+    automatic — new published results and later rescrutiny correction
+    gazettes are picked up without any admin action.
+    """
+    col = client[db_name]["btebimportjobs"]
+    now = now or datetime.now(timezone.utc)
+    active = col.count_documents({
+        "kind": "results",
+        "status": {"$in": ["queued", "running", "paused"]},
+    })
+    if active:
+        return None
+    last = col.find_one({"kind": "results", "filters.resultsPage": True},
+                        sort=[("createdAt", -1)])
+    if last and last.get("createdAt"):
+        created = last["createdAt"]
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if now - created < timedelta(minutes=interval_minutes):
+            return None
+    naive_now = now.replace(tzinfo=None)
+    doc = {
+        "kind": "results", "status": "queued", "totalItems": 0,
+        "processedItems": 0, "newItems": 0, "duplicateItems": 0,
+        "failedItems": 0, "filters": {"resultsPage": True},
+        "triggeredBy": "cron", "createdAt": naive_now, "updatedAt": naive_now,
+    }
+    job_id = str(col.insert_one(doc).inserted_id)
+    log.info("queued automatic results-page import job %s", job_id)
+    if job_runner:
+        try:
+            job_runner(job_id)
+        except Exception:
+            log.exception("auto-starting results-page job %s failed", job_id)
+    return job_id
+
+
 def build_scheduler(mongo_uri: str, node_base_url: str, node_token: str,
-                    db_name: str = "diplomabondhu") -> NoticeScheduler:
+                    db_name: str = "diplomabondhu",
+                    results_scan_interval_minutes: int = 360,
+                    job_runner=None) -> NoticeScheduler:
     global _scheduler
     if _scheduler is None:
         monitor = BtebMonitor(NodeIngestClient(node_base_url, node_token))
-        _scheduler = NoticeScheduler(monitor, mongo_uri, db_name)
+        _scheduler = NoticeScheduler(
+            monitor, mongo_uri, db_name,
+            results_scan_interval_minutes=results_scan_interval_minutes,
+            job_runner=job_runner)
     return _scheduler
 
 

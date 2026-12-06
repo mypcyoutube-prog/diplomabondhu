@@ -173,7 +173,10 @@ export const importJobBodySchema = z.object({
     reparse: z.boolean().optional(),
     // Probe EVERY notice PDF for gazette content (any category), not just
     // result_notice items — real gazettes often attach to other notices.
-    deepScan: z.boolean().optional()
+    deepScan: z.boolean().optional(),
+    // Walk the official results page: 2019–2026 diploma gazettes published as
+    // Drive folders + direct PDFs on bteb.gov.bd's "ফলাফল" page.
+    resultsPage: z.boolean().optional()
   }).default({})
 });
 

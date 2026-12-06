@@ -78,11 +78,28 @@ def _start_bteb_scheduler() -> None:
     if not BTEB_MONITOR_ENABLED or not SERVICE_TOKEN:
         return
     try:
-        scheduler = bteb_monitor.build_scheduler(MONGO_URI, NODE_API_URL, SERVICE_TOKEN, APP_DB)
+        scheduler = bteb_monitor.build_scheduler(
+            MONGO_URI, NODE_API_URL, SERVICE_TOKEN, APP_DB,
+            job_runner=_auto_run_import_job)
         scheduler.start()
     except Exception:  # monitoring must never block service startup
         import logging
         logging.getLogger("bteb_monitor").exception("failed to start BTEB scheduler")
+
+
+def _auto_run_import_job(job_id: str) -> None:
+    """Start a cron-queued import job in a background thread (same process)."""
+    try:
+        importer = bteb_importer.build_importer(MONGO_URI, APP_DB, NODE_API_URL, SERVICE_TOKEN)
+    except Exception:
+        import logging
+        logging.getLogger("bteb_monitor").exception("auto import build failed for %s", job_id)
+        return
+    if importer._running_job_id is not None:
+        return  # honest skip — one job at a time, the queued one stays queued
+    threading.Thread(
+        target=importer.run_job, args=(job_id, "cron"),
+        name=f"bteb-import-{job_id}", daemon=True).start()
 
 
 @app.on_event("shutdown")

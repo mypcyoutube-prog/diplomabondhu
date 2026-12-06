@@ -21,6 +21,9 @@ export interface IBtebImportJob extends mongoose.Document {
     sourceId?: mongoose.Types.ObjectId;
     reparse?: boolean;
     deepScan?: boolean;
+    // Official results-page mode: walk bteb.gov.bd's "ফলাফল" page (Drive
+    // folders + direct PDFs, 2019–2026 gazettes) instead of notice PDFs.
+    resultsPage?: boolean;
   };
   startedAt?: Date | null;
   finishedAt?: Date | null;
@@ -46,7 +49,9 @@ const schema = new Schema<IBtebImportJob>({
     reparse: { type: Boolean, default: false },
     // Probe every notice PDF for gazette content (any category), not just
     // result_notice items — real gazettes often attach to other notices.
-    deepScan: { type: Boolean, default: false }
+    deepScan: { type: Boolean, default: false },
+    // Walk the official results page (2019–2026 gazettes on Drive/direct PDFs).
+    resultsPage: { type: Boolean, default: false }
   },
   startedAt: Date,
   finishedAt: Date,

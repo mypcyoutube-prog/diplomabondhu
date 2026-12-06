@@ -1,0 +1,289 @@
+"""Tests for the official BTEB results-page discovery + importer flow.
+
+All fixtures are synthetic HTML/bytes (directive Part 11) mirroring the
+live-verified structures of bteb.gov.bd's "ফলাফল" page, Google Drive
+embeddedfolderview listings, and the Drive confirm-token interstitial.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from result_service import bteb_importer
+from result_service.bteb_importer import BtebImporter
+from result_service.bteb_results_page import (
+    ResultPdf,
+    discover_result_pdfs,
+    download_result_pdf,
+    drive_list_folder,
+    extract_result_links,
+)
+from test_bteb_importer import (  # noqa: E402  (shared fixtures/helpers)
+    GAZETTE_LINES,
+    FakeControls,
+    RecordingIngest,
+    make_text_pdf,
+)
+
+# --------------------------------------------------------------------------- #
+# extract_result_links
+# --------------------------------------------------------------------------- #
+
+PAGE_HTML = """
+<html><body>
+<a href="https://drive.google.com/drive/folders/AAAfolder111" target="_blank">Diploma in Engineering Result, 2019</a>
+<a href="https://drive.google.com/file/d/AAAfile222/view?usp=sharing">DIPLOMA IN ENGINEERING (NAVAL) Exam - 2024</a>
+<a href="https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/x/b/V2Ministry/o/office-bteb/2024/12/58f9e94a12404.pdf">Diploma in Agriculture Examination, 2024</a>
+<a href="https://bteb.gov.bd/pages/notices/xyz">a plain notice link</a>
+<a href="#top">top</a>
+</body></html>
+"""
+
+
+def test_extract_result_links_classifies_all_types() -> None:
+    files, folders = extract_result_links(PAGE_HTML)
+    assert folders == [("AAAfolder111", "Diploma in Engineering Result, 2019")]
+    urls = {f.url for f in files}
+    assert urls == {
+        "https://drive.google.com/file/d/AAAfile222/view",
+        "https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/x/b/V2Ministry/o/office-bteb/2024/12/58f9e94a12404.pdf",
+    }
+    by_url = {f.url: f for f in files}
+    drive = by_url["https://drive.google.com/file/d/AAAfile222/view"]
+    assert drive.title == "DIPLOMA IN ENGINEERING (NAVAL) Exam - 2024"
+    assert drive.origin == "results-page"
+
+
+def test_extract_result_links_deduplicates() -> None:
+    files, folders = extract_result_links(PAGE_HTML + PAGE_HTML)
+    assert len(folders) == 1
+    assert len(files) == 2
+
+
+# --------------------------------------------------------------------------- #
+# Drive folder listing + recursive discovery
+# --------------------------------------------------------------------------- #
+
+FOLDER_MAIN_ID = "AAAfolder111"
+FOLDER_SUB_ID = "BBBsubfolder"
+EMBEDDED_URL = "https://drive.google.com/embeddedfolderview?id={fid}#list"
+
+FOLDER_MAIN_HTML = """
+<html><body>
+<div class="flip-entry" id="entry-BBBsubfolder"><a href="https://drive.google.com/drive/folders/BBBsubfolder"><div class="flip-entry-title">Semester 1</div></a></div>
+<div class="flip-entry" id="entry-CCCfile1"><a href="https://drive.google.com/file/d/CCCfile1/view"><div class="flip-entry-title">re_RESULT_1st_2022_Regulation.pdf</div></a></div>
+</body></html>
+"""
+FOLDER_SUB_HTML = """
+<html><body>
+<div class="flip-entry" id="entry-DDDfile2"><a href="https://drive.google.com/file/d/DDDfile2/view"><div class="flip-entry-title">RESULT_2nd.pdf</div></a></div>
+</body></html>
+"""
+
+
+class FakeResultsFetcher:
+    def __init__(self, pages: dict[str, str], downloads: dict[str, bytes]) -> None:
+        self.pages = pages
+        self.downloads = downloads
+        self.fetched: list[str] = []
+
+    def get_text(self, url: str) -> str:
+        self.fetched.append(url)
+        return self.pages[url]
+
+    def download_bytes(self, url: str) -> bytes:
+        if url not in self.downloads:
+            raise RuntimeError(f"unexpected download: {url}")
+        return self.downloads[url]
+
+    def close(self) -> None:
+        pass
+
+
+def test_drive_list_folder_parses_files_and_folders() -> None:
+    fetcher = FakeResultsFetcher({EMBEDDED_URL.format(fid=FOLDER_MAIN_ID): FOLDER_MAIN_HTML}, {})
+    items = drive_list_folder(fetcher, FOLDER_MAIN_ID)
+    assert items == [
+        ("folder", "BBBsubfolder", "Semester 1"),
+        ("file", "CCCfile1", "re_RESULT_1st_2022_Regulation.pdf"),
+    ]
+
+
+def test_discover_walks_folders_recursively() -> None:
+    fetcher = FakeResultsFetcher(
+        {
+            "https://results.page/": PAGE_HTML,
+            EMBEDDED_URL.format(fid=FOLDER_MAIN_ID): FOLDER_MAIN_HTML,
+            EMBEDDED_URL.format(fid=FOLDER_SUB_ID): FOLDER_SUB_HTML,
+        },
+        {},
+    )
+    items = discover_result_pdfs(fetcher, page_url="https://results.page/", pause_seconds=0)
+    urls = {i.url for i in items}
+    assert urls == {
+        "https://drive.google.com/file/d/AAAfile222/view",
+        "https://objectstorage.ap-dcc-gazipur-1.oraclecloud15.com/n/x/b/V2Ministry/o/office-bteb/2024/12/58f9e94a12404.pdf",
+        "https://drive.google.com/file/d/CCCfile1/view",
+        "https://drive.google.com/file/d/DDDfile2/view",
+    }
+    nested = [i for i in items if i.url.endswith("DDDfile2/view")][0]
+    assert nested.title == "Diploma in Engineering Result, 2019/Semester 1/RESULT_2nd.pdf"
+    assert nested.origin == f"drive-folder:{FOLDER_SUB_ID}"
+
+
+def test_discover_respects_max_depth() -> None:
+    fetcher = FakeResultsFetcher(
+        {
+            "https://results.page/": PAGE_HTML,
+            EMBEDDED_URL.format(fid=FOLDER_MAIN_ID): FOLDER_MAIN_HTML,
+            EMBEDDED_URL.format(fid=FOLDER_SUB_ID): FOLDER_SUB_HTML,
+        },
+        {},
+    )
+    items = discover_result_pdfs(fetcher, page_url="https://results.page/",
+                                 max_depth=1, pause_seconds=0)
+    urls = {i.url for i in items}
+    assert "https://drive.google.com/file/d/CCCfile1/view" in urls
+    assert "https://drive.google.com/file/d/DDDfile2/view" not in urls
+
+
+# --------------------------------------------------------------------------- #
+# Download (confirm-token flow)
+# --------------------------------------------------------------------------- #
+
+CONFIRM_HTML = (
+    b"<html><form action=\"https://drive.usercontent.google.com/download\""
+    b"<input type=\"hidden\" name=\"id\" value=\"CCCfile1\">"
+    b"<input type=\"hidden\" name=\"export\" value=\"download\">"
+    b"<input type=\"hidden\" name=\"confirm\" value=\"tAb\">"
+    b"<input type=\"hidden\" name=\"uuid\" value=\"u-123\">"
+    b"</form></html>"
+)
+
+
+def test_download_direct_pdf() -> None:
+    item = ResultPdf(title="direct", url="https://objectstorage.example.com/x.pdf", origin="t")
+    fetcher = FakeResultsFetcher({}, {"https://objectstorage.example.com/x.pdf": b"%PDF-1.4 data"})
+    assert download_result_pdf(fetcher, item) == b"%PDF-1.4 data"
+
+
+def test_download_drive_pdf_with_confirm_fallback() -> None:
+    item = ResultPdf(title="drive", url="https://drive.google.com/file/d/CCCfile1/view", origin="t")
+    fetcher = FakeResultsFetcher(
+        {},
+        {
+            "https://drive.google.com/uc?export=download&id=CCCfile1": CONFIRM_HTML,
+            "https://drive.usercontent.google.com/download?id=CCCfile1&export=download&confirm=tAb&uuid=u-123": b"%PDF-1.4 gazette",
+        },
+    )
+    assert download_result_pdf(fetcher, item) == b"%PDF-1.4 gazette"
+
+
+def test_download_drive_pdf_rejects_non_pdf_final_response() -> None:
+    item = ResultPdf(title="drive", url="https://drive.google.com/file/d/CCCfile1/view", origin="t")
+    fetcher = FakeResultsFetcher(
+        {},
+        {
+            "https://drive.google.com/uc?export=download&id=CCCfile1": b"not a pdf",
+            "https://drive.usercontent.google.com/download?id=CCCfile1&export=download&confirm=t": b"still not a pdf",
+        },
+    )
+    with pytest.raises(ValueError):
+        download_result_pdf(fetcher, item)
+
+
+# --------------------------------------------------------------------------- #
+# Importer flow (filters.resultsPage = true)
+# --------------------------------------------------------------------------- #
+
+def _results_page_item(url: str, title: str = "gazette") -> ResultPdf:
+    return ResultPdf(title=title, url=url, origin="test")
+
+
+def test_results_page_import_skips_non_gazette_and_imports_gazette(monkeypatch, tmp_path: Path) -> None:
+    notice_pdf = tmp_path / "notice.pdf"
+    make_text_pdf(notice_pdf, [
+        "Bangladesh Technical Education Board",
+        "Memo No: bteb/2019/44 , phone 555-0100",
+        "General instruction letter, not a gazette.",
+    ])
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    gazette_url = "https://drive.google.com/file/d/CCCfile1/view"
+    notice_url = "https://objectstorage.example.com/letter.pdf"
+    downloads = {
+        notice_url: notice_pdf.read_bytes(),
+        "https://drive.google.com/uc?export=download&id=CCCfile1": gazette_pdf.read_bytes(),
+    }
+    items = [_results_page_item(notice_url, "letter"), _results_page_item(gazette_url)]
+
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeResultsFetcher({}, downloads),
+                            mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"],
+                                                     filters={"resultsPage": True}))
+
+    summary = importer.run_job("5e0c" + "5" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["skippedItems"] == 1, "non-gazette PDFs must not become result files"
+    assert summary["itemsNew"] == 1
+    assert len(ingest.result_files) == 1
+    assert ingest.result_files[0]["sourceUrl"] == gazette_url
+    assert ingest.file_statuses[-1]["status"] == "processed"
+    assert ingest.record_batches and len(ingest.record_batches[0]) >= 2
+
+
+def test_results_page_duplicate_not_reparsed(monkeypatch, tmp_path: Path) -> None:
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    gazette_url = "https://drive.google.com/file/d/CCCfile1/view"
+    items = [_results_page_item(gazette_url)]
+
+    ingest = RecordingIngest(duplicate_first=True)
+    importer = BtebImporter(
+        ingest,
+        fetcher=FakeResultsFetcher(
+            {}, {"https://drive.google.com/uc?export=download&id=CCCfile1": gazette_pdf.read_bytes()}),
+        mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"],
+                                                     filters={"resultsPage": True}))
+
+    summary = importer.run_job("5e0c" + "6" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["itemsDuplicate"] == 1
+    assert summary["itemsNew"] == 0
+    assert ingest.record_batches == []
+
+
+def test_results_page_discovery_failure_marks_job_failed(monkeypatch) -> None:
+    class BoomFetcher:
+        def get_text(self, url: str) -> str:
+            raise RuntimeError("site down")
+
+        def close(self) -> None:
+            pass
+
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=BoomFetcher(),
+                            mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"],
+                                                     filters={"resultsPage": True}))
+
+    summary = importer.run_job("5e0c" + "7" * 20)
+
+    assert summary["status"] == "failed"
+    assert "discovery failed" in summary["error"]
