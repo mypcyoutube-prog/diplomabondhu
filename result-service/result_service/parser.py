@@ -24,12 +24,17 @@ _OCR_LOCK = threading.Lock()
 # system binary, so a scanned PDF works after `pip install -r requirements.txt`
 # alone. Tesseract is still preferred when installed because it is faster.
 _OCR_ENGINE_MSG = (
-    "run `pip install rapidocr onnxruntime` (RapidOCR, no system install "
-    "needed) or install the tesseract binary"
+    "run `pip install rapidocr openvino` (RapidOCR, no system install needed; "
+    "on Python <3.15 `pip install rapidocr onnxruntime` also works) or install "
+    "the tesseract binary"
 )
 OCR_UNAVAILABLE_MSG = f"no text layer (scanned PDF) and OCR is unavailable: {_OCR_ENGINE_MSG}"
 
 _rapidocr_engine: Any = None
+# Set when the default onnxruntime backend fails at first use (models load
+# lazily, so the failure can surface on the first inference call, not at
+# construction) — the next engine build then forces OpenVINO.
+_rapidocr_prefer_openvino = False
 
 # ASCII digits only: Python's \d also matches Bangla numerals (০-৯), which
 # appear in garbled Bangla text and must never be read as rolls/GPAs.
@@ -254,6 +259,13 @@ def _parse_text_line(line: str) -> ParsedRecord | None:
     elif any(w in lowered for w in ("refer", "রেফার")):
         status = "referred"
 
+    # A bare roll with nothing else attached (no GPA, name, registration,
+    # status) is OCR/scan noise — a real record line always carries at least
+    # one more field. Emitting roll-only records would put useless rows in
+    # the database that then pollute result searches.
+    if gpa is None and registration_no is None and name is None and status is None:
+        return None
+
     return ParsedRecord(
         roll=roll_match.group(1),
         gpa=gpa,
@@ -333,7 +345,13 @@ def ocr_available() -> bool:
     except Exception:
         pass
     try:
-        import rapidocr_onnxruntime  # noqa: F401
+        import rapidocr  # noqa: F401  (v3, supports Pythons 3.8-3.15+)
+
+        return True
+    except Exception:
+        pass
+    try:
+        import rapidocr_onnxruntime  # noqa: F401  (v1, older Pythons)
 
         return True
     except Exception:
@@ -350,11 +368,43 @@ def _load_rapidocr() -> Any:
     return RapidOCR
 
 
+def _rapidocr_openvino_params() -> Any:
+    """RapidOCR params forcing the OpenVINO inference engine — needed on
+    Python >=3.15 where onnxruntime publishes no wheels. Returns None when
+    the OpenVINO engine type cannot be loaded."""
+    try:
+        from rapidocr.utils.parse_parameters import EngineType
+
+        ov = EngineType.OPENVINO
+        return {
+            "Det.engine_type": ov,
+            "Cls.engine_type": ov,
+            "Rec.engine_type": ov,
+        }
+    except Exception:
+        return None
+
+
 def _get_rapidocr_engine() -> Any:
-    """Lazily create and reuse one RapidOCR engine (model load is expensive)."""
+    """Lazily create and reuse one RapidOCR engine (model load is expensive).
+
+    Tries the default onnxruntime backend first; when onnxruntime is not
+    installed (Python 3.15+) or the engine fails to init, retries with the
+    OpenVINO backend, which ships wheels for every current Python."""
     global _rapidocr_engine
     if _rapidocr_engine is None:
-        _rapidocr_engine = _load_rapidocr()()
+        cls = _load_rapidocr()
+        if _rapidocr_prefer_openvino:
+            params = _rapidocr_openvino_params()
+            _rapidocr_engine = cls(params=params) if params else cls()
+        else:
+            try:
+                _rapidocr_engine = cls()
+            except Exception:
+                params = _rapidocr_openvino_params()
+                if params is None:
+                    raise
+                _rapidocr_engine = cls(params=params)
     return _rapidocr_engine
 
 
@@ -364,7 +414,17 @@ def _rapidocr_text(pil_image: Any) -> str:
 
     engine = _get_rapidocr_engine()
     with _OCR_LOCK:  # the shared engine is not safe for concurrent calls
-        out = engine(np.asarray(pil_image.convert("RGB")))
+        image = np.asarray(pil_image.convert("RGB"))
+        try:
+            out = engine(image)
+        except Exception:
+            # Models load lazily, so a missing onnxruntime can surface on the
+            # first call — rebuild once with the OpenVINO backend and retry.
+            global _rapidocr_engine, _rapidocr_prefer_openvino
+            _rapidocr_prefer_openvino = True
+            _rapidocr_engine = None
+            engine = _get_rapidocr_engine()
+            out = engine(image)
     # v1.x returns (result, elapse) with result items [box, text, score];
     # v3.x returns a RapidOCROutput with a `txts` tuple of the same texts.
     if isinstance(out, tuple):

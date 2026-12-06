@@ -7,9 +7,13 @@ pytesseract>=0.3.10
 Pillow>=10.0
 # Pure-pip OCR so scanned PDFs need no system tesseract install; used
 # automatically when the tesseract binary is absent. `rapidocr` v3 supports
-# current Pythons (3.8–3.15+); onnxruntime is its CPU inference engine.
+# current Pythons (3.8-3.15+). Its CPU inference engine is onnxruntime, but
+# onnxruntime publishes no wheels for Python >=3.15 — openvino does, and
+# parser.py auto-falls back to the OpenVINO backend when onnxruntime is
+# missing.
 rapidocr>=3.4
-onnxruntime
+onnxruntime; python_version < "3.15"
+openvino; python_version >= "3.15"
 python-multipart>=0.0.9
 reportlab>=4.0
 pytest>=8.0
