@@ -56,7 +56,7 @@ const List<String> _routeWhitelist = [
   '/notices/:id',
   '/subjects',
   '/planner',
-  '/results/checker',
+  '/results/bteb-search',
   '/bookmarks',
   '/workspace',
   '/study-plan',

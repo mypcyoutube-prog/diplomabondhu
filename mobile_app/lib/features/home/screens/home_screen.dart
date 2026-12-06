@@ -143,109 +143,83 @@ class HomeScreen extends ConsumerWidget {
     );
   }
 
+  /// Always-visible entry to the official BTEB gazette result search.
+  /// The old in-app demo checker was removed per user decision — the only
+  /// result system now is the BTEB gazette search (/results/bteb-search).
   Widget _resultBar(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(appSettingsProvider).value;
-    if (settings == null || !settings.resultDisplayActive) {
-      return const SizedBox.shrink();
-    }
-
-    final result = ref.watch(homeResultProvider);
-    return result.maybeWhen(
-        data: (record) {
-          if (record == null) return const SizedBox.shrink();
-          final value = record.cgpa ?? record.gpa;
-          final metricLabel = record.cgpa != null ? 'CGPA' : 'GPA';
-          return PressableScale(
-            onTap: () => context.push('/results/checker'),
-            child: Container(
+    final l10n = AppLocalizations.of(context)!;
+    return PressableScale(
+      onTap: () => context.push('/results/bteb-search'),
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+            horizontal: DbSpacing.md, vertical: DbSpacing.sm + 6),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [DbColors.navy, DbColors.navyDark],
+          ),
+          borderRadius: BorderRadius.circular(DbRadius.card),
+          boxShadow: DbShadows.card,
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.verified_rounded,
+              color: DbColors.emerald,
+              size: 24,
+            ),
+            const SizedBox(width: 10),
+            Container(
               padding: const EdgeInsets.symmetric(
-                  horizontal: DbSpacing.md, vertical: DbSpacing.sm + 4),
+                  horizontal: 9, vertical: 4),
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [DbColors.navy, DbColors.navyDark],
-                ),
-                borderRadius: BorderRadius.circular(DbRadius.card),
-                boxShadow: DbShadows.card,
+                    colors: [DbColors.emerald, DbColors.emeraldDark]),
+                borderRadius: BorderRadius.circular(DbRadius.badge),
               ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.emoji_events_rounded,
-                    color: DbColors.emerald,
-                    size: 24,
-                  ),
-                  const SizedBox(width: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 9, vertical: 4),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                          colors: [DbColors.emerald, DbColors.emeraldDark]),
-                      borderRadius: BorderRadius.circular(DbRadius.badge),
-                    ),
-                    child: const Text(
-                      'RESULT',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        Text(
-                          metricLabel,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.75),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.6,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          value?.toStringAsFixed(2) ?? '--',
-                          style: const TextStyle(
-                            color: DbColors.emeraldDark,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 19,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                          colors: [DbColors.emerald, DbColors.emeraldDark]),
-                      borderRadius: BorderRadius.circular(DbRadius.full),
-                    ),
-                    child: Text(
-                      AppLocalizations.of(context)!.viewDetails,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
+              child: const Text(
+                'RESULT',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1,
+                ),
               ),
             ),
-          );
-        },
-        orElse: () => const SizedBox.shrink(),
-      );
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                l10n.resultTab,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                    colors: [DbColors.emerald, DbColors.emeraldDark]),
+                borderRadius: BorderRadius.circular(DbRadius.full),
+              ),
+              child: Text(
+                l10n.viewDetails,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _welcomeCard(BuildContext context, User? user, HomeWelcome? welcome) {

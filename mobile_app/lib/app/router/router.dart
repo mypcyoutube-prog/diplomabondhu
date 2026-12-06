@@ -23,8 +23,6 @@ import '../../features/home/screens/home_screen.dart';
 import '../../features/library/screens/bookmarks_screen.dart';
 import '../../features/library/screens/library_screen.dart';
 import '../../features/results/screens/bteb_result_search_screen.dart';
-import '../../features/results/screens/result_checker_screen.dart';
-import '../../features/results/screens/result_tab_screen.dart';
 import '../../features/notices/screens/notices_screen.dart';
 import '../../features/notices/screens/notice_detail_screen.dart';
 import '../../features/library/screens/material_detail_screen.dart';
@@ -141,10 +139,6 @@ final rootRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/gpa/history',
         builder: (context, state) => const GpaHistoryScreen(),
-      ),
-      GoRoute(
-        path: '/results/checker',
-        builder: (context, state) => const ResultCheckerScreen(),
       ),
       GoRoute(
         path: '/results/bteb-search',
@@ -276,7 +270,7 @@ final rootRouterProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(routes: [
             GoRoute(
               path: '/results',
-              builder: (context, state) => const ResultTabScreen(),
+              builder: (context, state) => const BtebResultSearchScreen(),
             ),
           ]),
           StatefulShellBranch(routes: [

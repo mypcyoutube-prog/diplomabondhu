@@ -52,7 +52,7 @@ class _CommandCenterScreenState extends ConsumerState<CommandCenterScreen> {
         {'ai', 'study plan', 'schedule', 'এআই', 'স্টাডি প্ল্যান'}),
     _Command('/sync-devices', Icons.devices_rounded, (l) => l.syncDevicesTitle,
         {'sync', 'device', 'cross-device', 'সিঙ্ক', 'ডিভাইস'}),
-    _Command('/results/checker', Icons.verified_rounded, (l) => l.resultChecker,
+    _Command('/results/bteb-search', Icons.verified_rounded, (l) => l.resultChecker,
         {'bteb', 'official result', 'checker', 'বিটিইবি', 'রেজাল্ট চেকার'}),
     _Command('/settings', Icons.settings_rounded, (l) => l.settings,
         {'settings', 'preference', 'theme', 'language', 'সেটিংস', 'থিম', 'ভাষা'}),
