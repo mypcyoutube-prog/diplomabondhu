@@ -60,13 +60,18 @@ def find_notices_db(client: MongoClient) -> str:
 
 
 def create_deep_scan_job(client: MongoClient, db_name: str, results_page: bool = False,
-                         min_year: int | None = None) -> str:
+                         min_year: int | None = None, reparse: bool = False) -> str:
     now = datetime.datetime.now(datetime.timezone.utc)
     filters = ({"resultsPage": True} if results_page
                else {"reparse": False, "deepScan": True})
     if results_page and min_year is not None:
         # Quota guard: only walk gazettes from this year onwards.
         filters["minYear"] = min_year
+    if reparse:
+        # Re-download and re-parse already-imported files too — needed after a
+        # parser upgrade (e.g. cumulative gpa-map extraction) so existing
+        # records gain the newly extracted fields.
+        filters["reparse"] = True
     doc = {
         "kind": "results",
         "status": "queued",
@@ -175,6 +180,9 @@ def main() -> int:
                     help="import the official 2019-2026 gazettes from bteb.gov.bd's "
                          "results page (Drive folders + direct PDFs) instead of "
                          "deep-scanning the notice PDFs")
+    ap.add_argument("--reparse", action="store_true",
+                    help="re-download and re-parse already-imported gazettes too "
+                         "(slower; use after a parser upgrade to backfill new fields)")
     args = ap.parse_args()
 
     here = Path(__file__).resolve().parent
@@ -191,9 +199,12 @@ def main() -> int:
     _out(f"records before: {records_before}")
 
     job_id = create_deep_scan_job(client, db_name, results_page=args.results_page,
-                                  min_year=args.min_year)
-    mode = ("results-page " + (f"{args.min_year}-now gazettes" if args.min_year
-                               else "2019-2026 gazettes")) if args.results_page else "notice deep-scan"
+                                  min_year=args.min_year, reparse=args.reparse)
+    if args.results_page:
+        mode = "results-page " + (f"{args.min_year}-now gazettes" if args.min_year
+                                  else "2019-2026 gazettes") + (" [reparse]" if args.reparse else "")
+    else:
+        mode = "notice deep-scan" + (" [reparse]" if args.reparse else "")
     _out(f"job created: {job_id}  (mode: {mode})")
 
     trigger_service(args.service, token, job_id)

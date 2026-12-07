@@ -107,6 +107,15 @@ export const resultRecordIngestSchema = z.object({
   technology: z.string().trim().max(300).optional(),
   cgpa: z.number().min(0).max(4).optional(),
   gpa: z.number().min(0).max(4).optional(),
+  // Cumulative gpa-map sheets: values are GPAs or the board's own 'ref'/'fail'
+  // tokens — never coerced, so the marksheet shows every semester honestly.
+  semesterGpas: z
+    .record(
+      z.string().regex(/^gpa[0-9]{1,2}$/),
+      z.union([z.number().min(0).max(4), z.literal('ref'), z.literal('fail'), z.null()])
+    )
+    .optional(),
+  examSemester: z.number().int().min(1).max(12).optional(),
   status: z.enum(['pass', 'fail', 'referred', 'unknown']).optional(),
   // Exam metadata stamped from the official results-page title so records
   // support year filtering and year-based pruning.

@@ -659,6 +659,13 @@ def _parse_map_record(text: str, intro: str | None) -> ParsedRecord | None:
         return None
 
     cgpa_match = CGPA_RE.search(cleaned)
+    # semester_gpas keeps the official token verbatim: a float for a real GPA,
+    # "ref"/"fail" for a semester the board marks as not passed — NEVER a
+    # collapsed null, which would lose the pass/fail distinction downstream.
+    semester_gpas_out: dict[str, Any] = {
+        f"gpa{k}": (gpa_tokens[k] if gpa_tokens[k] in ("ref", "fail") else gpas[k])
+        for k in sorted(gpas)
+    }
     return ParsedRecord(
         roll=roll_match.group(1),
         gpa=gpa,
@@ -666,7 +673,7 @@ def _parse_map_record(text: str, intro: str | None) -> ParsedRecord | None:
         status=status,
         subjects=ref_subjects,
         raw={"line": cleaned[:300]},
-        semester_gpas={f"gpa{k}": v for k, v in sorted(gpas.items())},
+        semester_gpas=semester_gpas_out,
         exam_semester=exam_semester,
     )
 

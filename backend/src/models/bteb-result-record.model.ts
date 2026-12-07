@@ -31,6 +31,15 @@ export interface IBtebResultRecord extends mongoose.Document {
   technology?: string;
   cgpa?: number;
   gpa?: number;
+  /**
+   * Cumulative (gpa-map) result sheets print EVERY semester's result on one
+   * line per student: `712990 { gpa7: 3.54, gpa6: 3.45, gpa5: ref, ... }`.
+   * Stored verbatim — float = real GPA, "ref"/"fail" = the board's own token
+   * for that semester. A dedicated per-semester sheet has no such map.
+   */
+  semesterGpas?: Record<string, number | string | null>;
+  /** Highest gpaN key of `semesterGpas` — the sheet's own exam semester. */
+  examSemester?: number;
   status?: 'pass' | 'fail' | 'referred' | 'unknown';
   subjects: IBtebResultSubject[];
   sourceUrl?: string;
@@ -60,6 +69,10 @@ const schema = new Schema<IBtebResultRecord>({
   technology: { type: String, trim: true, maxlength: 300 },
   cgpa: { type: Number, min: 0, max: 4 },
   gpa: { type: Number, min: 0, max: 4 },
+  // Values are floats or the official tokens 'ref'/'fail' — kept as Mixed so
+  // nothing is coerced away from what the gazette printed.
+  semesterGpas: { type: Schema.Types.Mixed },
+  examSemester: { type: Number, min: 1, max: 12 },
   status: { type: String, enum: ['pass', 'fail', 'referred', 'unknown'] },
   subjects: { type: [subjectSchema], default: [] },
   sourceUrl: { type: String, maxlength: 1000 },

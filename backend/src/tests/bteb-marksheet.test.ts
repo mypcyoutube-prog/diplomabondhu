@@ -105,6 +105,110 @@ describe('BTEB official marksheet (latest-per-semester + refer history)', () => 
     expect(res.body.data.yetToPassCount).toBe(0);
   });
 
+  it('surfaces every semester from a newer cumulative gpa-map result book', async () => {
+    // Roll 712990's real situation: dedicated sheets only exist for the
+    // semesters where the student was referred; the newest institute-wise
+    // book prints ALL semesters on one line.
+    const f2023 = await gazette('https://gazette.example/2023-sem2.pdf', 2023, 2);
+    const f2024 = await gazette('https://gazette.example/2024-sem3.pdf', 2024, 3);
+    await BtebResultRecord.create([
+      { resultFileId: f2023._id, roll: '712990', curriculumSlug: 'diploma-in-engineering',
+        examYear: 2023, semester: 2, status: 'referred', institute: 'TMSS Polytechnic',
+        subjects: [{ code: '25921' }, { code: '26711' }, { code: '26811' }] },
+      { resultFileId: f2024._id, roll: '712990', curriculumSlug: 'diploma-in-engineering',
+        examYear: 2024, semester: 3, status: 'referred',
+        subjects: [{ code: '25921' }, { code: '28533' }] }
+    ]);
+    // The cumulative 7th-semester book, imported last (newest file order).
+    const fCum = await gazette('https://gazette.example/2026-sem7-cumulative.pdf', 2026, 7);
+    await BtebResultRecord.create({
+      resultFileId: fCum._id, roll: '712990', curriculumSlug: 'diploma-in-engineering',
+      examYear: 2026, semester: 7, status: 'pass', gpa: 3.54, institute: 'TMSS Polytechnic',
+      examSemester: 7,
+      semesterGpas: { gpa1: 3.3, gpa2: 3.12, gpa3: 3.33, gpa4: 3.18, gpa5: 'ref', gpa6: 3.45, gpa7: 3.54 },
+      subjects: [{ code: '28553' }]
+    });
+
+    const token = await studentToken();
+    const res = await request(app)
+      .get('/api/v1/bteb/marksheet/712990').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    const ms = res.body.data;
+
+    type Sem = {
+      status?: string | null; gpa?: number | null; examYear?: number | null;
+      source?: string; pendingSubjects: string[]; clearedSubjects: string[];
+      history: { examYear?: number | null }[];
+    };
+    // ALL seven semesters — not just the two with dedicated gazettes.
+    const bySem = new Map<number, Sem>(ms.semesters.map((s: Sem & { semester: number }) => [s.semester, s]));
+    expect(bySem.size).toBe(7);
+
+    // Sem-2/3: the newer cumulative book supersedes the older referred sheets —
+    // now passed with the book's GPA, old codes cleared, no year invented.
+    const sem2 = bySem.get(2)!;
+    expect(sem2.status).toBe('pass');
+    expect(sem2.gpa).toBe(3.12);
+    expect(sem2.examYear).toBeNull();
+    expect(sem2.source).toBe('cumulative');
+    expect(sem2.pendingSubjects).toEqual([]);
+    expect(sem2.clearedSubjects.sort()).toEqual(['25921', '26711', '26811']);
+    expect(sem2.history).toHaveLength(1); // the old referred sheet stays visible
+    const sem3 = bySem.get(3)!;
+    expect(sem3.status).toBe('pass');
+    expect(sem3.gpa).toBe(3.33);
+    expect(sem3.clearedSubjects.sort()).toEqual(['25921', '28533']);
+
+    // Sem-5 is 'ref' in the book → honestly referred, no codes invented.
+    const sem5 = bySem.get(5)!;
+    expect(sem5.status).toBe('referred');
+    expect(sem5.gpa).toBeNull();
+    expect(sem5.pendingSubjects).toEqual([]);
+    expect(sem5.source).toBe('cumulative');
+
+    // Sem-7 is the book's own exam semester → a real gazette row.
+    const sem7 = bySem.get(7)!;
+    expect(sem7.status).toBe('pass');
+    expect(sem7.gpa).toBe(3.54);
+    expect(sem7.examYear).toBe(2026);
+    expect(sem7.source).toBe('gazette');
+
+    // The board's ref_sub list is the honest yet-to-pass badge source.
+    expect(ms.yetToPassCodes).toEqual(['28553']);
+    expect(ms.yetToPassCount).toBe(1);
+  });
+
+  it('a dedicated gazette NEWER than the cumulative book wins for its semester', async () => {
+    const fCum = await gazette('https://gazette.example/2025-sem6-cumulative.pdf', 2025, 6);
+    await BtebResultRecord.create({
+      resultFileId: fCum._id, roll: '800001', curriculumSlug: 'diploma-in-engineering',
+      examYear: 2025, semester: 6, status: 'pass', gpa: 3.4, examSemester: 6,
+      semesterGpas: { gpa4: 'ref', gpa5: 3.2, gpa6: 3.4 }, subjects: []
+    });
+    // A correction gazette for sem-4 imported AFTER the cumulative book.
+    const fCorr = await gazette('https://gazette.example/2026-sem4-correction.pdf', 2024, 4);
+    await BtebResultRecord.create({
+      resultFileId: fCorr._id, roll: '800001', curriculumSlug: 'diploma-in-engineering',
+      examYear: 2024, semester: 4, status: 'pass', gpa: 3.9, subjects: []
+    });
+
+    const token = await studentToken();
+    const res = await request(app)
+      .get('/api/v1/bteb/marksheet/800001').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    const bySem = new Map<number, { status?: string | null; gpa?: number | null; examYear?: number | null; source?: string }>(
+      res.body.data.semesters.map((s: { semester: number; status?: string | null; gpa?: number | null; examYear?: number | null; source?: string }) => [s.semester, s]));
+    // Sem-4: the newer dedicated correction keeps its real year and wins.
+    const sem4 = bySem.get(4)!;
+    expect(sem4.source).toBe('gazette');
+    expect(sem4.examYear).toBe(2024);
+    expect(sem4.gpa).toBe(3.9);
+    // Sem-5 has no dedicated sheet → surfaced from the cumulative book.
+    const sem5 = bySem.get(5)!;
+    expect(sem5.source).toBe('cumulative');
+    expect(sem5.gpa).toBe(3.2);
+  });
+
   it('returns an empty honest marksheet for an unknown roll', async () => {
     const token = await studentToken();
     const res = await request(app)

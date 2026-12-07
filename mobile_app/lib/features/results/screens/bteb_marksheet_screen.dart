@@ -172,6 +172,15 @@ class BtebMarksheetScreen extends ConsumerWidget {
                         style: theme.textTheme.bodySmall
                             ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                       ),
+                      if (s.source == 'cumulative') ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'কিউমুলেটিভ রেজাল্ট বুক থেকে (সব সেমিস্টার একসাথে)',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              fontStyle: FontStyle.italic),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -180,6 +189,10 @@ class BtebMarksheetScreen extends ConsumerWidget {
                   children: [
                     if (passed)
                       _chip(theme, accent, 'উত্তীর্ণ')
+                    else if (s.pendingSubjects.isEmpty)
+                      // Cumulative-book rows carry no per-semester codes —
+                      // the board marks the whole semester not passed.
+                      _chip(theme, accent, s.status == 'fail' ? 'ফেল' : 'রেফার্ড')
                     else
                       _chip(
                           theme,

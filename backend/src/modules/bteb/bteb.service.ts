@@ -165,6 +165,9 @@ export interface RecordIngestRow {
   resultFileId: string; roll: string; registrationNo?: string; name?: string; fatherName?: string;
   motherName?: string; institute?: string; technology?: string; cgpa?: number; gpa?: number;
   status?: string; subjects?: unknown[];
+  // Cumulative gpa-map sheets: every semester's GPA on one line.
+  semesterGpas?: Record<string, number | string | null>;
+  examSemester?: number;
   // Exam metadata from the official results-page title.
   curriculumSlug?: string; examYear?: number; semester?: number;
 }
@@ -184,13 +187,25 @@ export async function ingestRecords(rows: RecordIngestRow[]): Promise<{ inserted
   const batchSize = 500;
   for (let i = 0; i < rows.length; i += batchSize) {
     const batch = rows.slice(i, i + batchSize);
-    const bulk = batch.map((r) => ({
-      updateOne: {
-        filter: { resultFileId: new Types.ObjectId(r.resultFileId), roll: r.roll },
-        update: { $setOnInsert: { ...r, subjects: r.subjects ?? [] } as unknown as IBtebResultRecord },
-        upsert: true
-      }
-    }));
+    const bulk = batch.map((r) => {
+      // semesterGpas/examSemester live in $set (NOT $setOnInsert) so a re-parse
+      // of an already-imported cumulative gazette backfills the map onto
+      // existing rows — the rest of the row keeps its original values.
+      const resheet: Record<string, unknown> = {};
+      if (r.semesterGpas !== undefined) resheet.semesterGpas = r.semesterGpas;
+      if (r.examSemester !== undefined) resheet.examSemester = r.examSemester;
+      const { semesterGpas: _sg, examSemester: _es, ...onInsert } = r;
+      return {
+        updateOne: {
+          filter: { resultFileId: new Types.ObjectId(r.resultFileId), roll: r.roll },
+          update: {
+            ...(Object.keys(resheet).length > 0 ? { $set: resheet } : {}),
+            $setOnInsert: { ...onInsert, subjects: r.subjects ?? [] } as unknown as IBtebResultRecord,
+          },
+          upsert: true
+        }
+      };
+    });
     const res = await BtebResultRecord.bulkWrite(bulk, { ordered: false });
     inserted += res.upsertedCount;
     duplicates += batch.length - res.upsertedCount;
@@ -380,6 +395,8 @@ export interface BtebMarksheetSemester {
   publishedAt?: string | null;
   sourceUrl?: string | null;
   history: BtebMarksheetHistoryRow[];
+  /** 'cumulative' = surfaced from the institute-wise gpa-map result book. */
+  source?: 'gazette' | 'cumulative';
 }
 
 export interface BtebMarksheet {
@@ -402,7 +419,13 @@ export interface BtebMarksheet {
  *   for that semester — the honest "yet to pass" badge source.
  * - `clearedSubjects` lists codes that were referred in an older sheet of the
  *   SAME semester and no longer appear in the newest one (ref → pass).
- * - Nothing is inferred beyond that: fields absent from the PDFs stay absent.
+ * - Institute-wise CUMULATIVE result books print every semester's GPA on one
+ *   line per student (`712990 { gpa7: 3.54, gpa6: 3.45, gpa5: ref, ... }`).
+ *   Those gpa-maps are surfaced so the marksheet shows the WHOLE program, not
+ *   just semesters that got dedicated gazettes. A newer cumulative book
+ *   supersedes an older dedicated sheet of the same semester (latest official
+ *   book wins); earlier semesters keep `examYear: null` because the board
+ *   prints no per-semester year on the cumulative line — nothing is invented.
  */
 export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
   const docs = (await BtebResultRecord
@@ -421,9 +444,13 @@ export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
     semester: number | null;
     examYear: number | null;
     publishedAt: Date | null;
-    fileOrder: number;
+    // Full ObjectId hex string: embeds a 4-byte timestamp AND a per-process
+    // incrementing counter, so files imported within the SAME second still
+    // sort in true creation order (first-8-chars alone would tie).
+    fileOrder: string;
   }
   const groups = new Map<string, Row[]>();
+  const newestDedicatedOrder = new Map<string, string>();
   for (const doc of docs) {
     const f = fileMap.get(String(doc.resultFileId));
     const row: Row = {
@@ -434,7 +461,7 @@ export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
       publishedAt: ((f as { createdAt?: Date } | undefined)?.createdAt) ?? doc.createdAt ?? null,
       // ObjectId's first 4 bytes are a creation timestamp — a stable proxy for
       // which gazette file was imported later.
-      fileOrder: parseInt(String(doc.resultFileId).slice(0, 8), 16),
+      fileOrder: String(doc.resultFileId),
     };
     const key = `${row.curriculum ?? ''}|${row.semester ?? ''}`;
     const list = groups.get(key) ?? [];
@@ -450,16 +477,16 @@ export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
       const ya = a.examYear ?? 0;
       const yb = b.examYear ?? 0;
       if (ya !== yb) return ya - yb;
-      return a.fileOrder - b.fileOrder;
+      return a.fileOrder < b.fileOrder ? -1 : a.fileOrder > b.fileOrder ? 1 : 0;
     });
     const latest = rows[rows.length - 1];
+    newestDedicatedOrder.set(key, latest.fileOrder);
     const pendingSubjects: string[] = [];
     if (latest.doc.status === 'referred' || latest.doc.status === 'fail') {
       for (const s of latest.doc.subjects ?? []) {
         if (s.code && !pendingSubjects.includes(String(s.code))) pendingSubjects.push(String(s.code));
       }
     }
-    for (const code of pendingSubjects) pendingAll.add(code);
 
     // ref -> pass: a subject referred in an older sheet of the SAME semester
     // that is no longer pending in the newest sheet (a pass sheet has no
@@ -489,6 +516,7 @@ export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
       clearedSubjects,
       publishedAt: latest.publishedAt ? latest.publishedAt.toISOString() : null,
       sourceUrl: (fileMap.get(String(latest.doc.resultFileId))?.sourceUrl as string | undefined) ?? latest.doc.sourceUrl ?? null,
+      source: 'gazette',
       history: rows.map((r) => ({
         examYear: r.examYear,
         semester: r.semester,
@@ -499,6 +527,92 @@ export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
         sourceUrl: (fileMap.get(String(r.doc.resultFileId))?.sourceUrl as string | undefined) ?? r.doc.sourceUrl ?? null,
       })),
     });
+  }
+
+  /* ---- Cumulative gpa-map overlay (institute-wise result books) ----
+   * One line per student covers ALL semesters: `gpaN: 3.33` or `gpaN: ref`.
+   * The map's own exam semester is the record itself; every EARLIER key is
+   * surfaced here. A newer cumulative book supersedes an older dedicated
+   * gazette of the same semester; the board prints no per-semester year on
+   * the cumulative line, so those entries keep examYear null — honest, not
+   * invented. */
+  const cumulativeDocs = docs
+    .filter((d) => d.semesterGpas && typeof d.semesterGpas === 'object' && Object.keys(d.semesterGpas).length > 0)
+    .sort((a, b) => {
+      const oa = String(a.resultFileId); const ob = String(b.resultFileId);
+      return oa < ob ? 1 : oa > ob ? -1 : 0; // newest book first
+    });
+  for (const cum of cumulativeDocs) {
+    const cumOrder = String(cum.resultFileId);
+    const cumFile = fileMap.get(String(cum.resultFileId));
+    const curriculum = cum.curriculumSlug ?? (cumFile?.curriculumSlug as string | undefined) ?? null;
+    const map = cum.semesterGpas as Record<string, number | string | null>;
+    const ownSem = cum.examSemester ?? cum.semester ?? (cumFile?.semester as number | undefined) ?? null;
+    const publishedAt = ((cumFile as { createdAt?: Date } | undefined)?.createdAt) ?? cum.createdAt ?? null;
+    const publishedIso = publishedAt ? publishedAt.toISOString() : null;
+    const sourceUrl = (cumFile?.sourceUrl as string | undefined) ?? cum.sourceUrl ?? null;
+    const entries = Object.entries(map)
+      .map(([k, v]) => ({ sem: parseInt(k.replace(/^gpa/, ''), 10), v }))
+      .filter((e) => Number.isFinite(e.sem) && e.sem >= 1);
+    for (const { sem, v } of entries) {
+      if (ownSem !== null && sem === ownSem) continue; // the record itself covers its exam semester
+      const key = `${curriculum ?? ''}|${sem}`;
+      const status = typeof v === 'number' ? 'pass' : v === 'ref' ? 'referred' : v === 'fail' ? 'fail' : 'unknown';
+      const gpa = typeof v === 'number' ? v : null;
+      const existing = semesters.find((s) => s.key === key);
+      if (existing) {
+        // Latest official book wins — but ONLY when this cumulative sheet is
+        // newer than the newest dedicated gazette for that semester.
+        if (cumOrder > (newestDedicatedOrder.get(key) ?? '')) {
+          // Subjects pending per the older dedicated sheet now count as cleared
+          // (the newer book shows the semester passed / no longer pending).
+          existing.clearedSubjects = [...new Set([...existing.clearedSubjects, ...existing.pendingSubjects])];
+          existing.pendingSubjects = [];
+          existing.status = status;
+          existing.gpa = gpa;
+          existing.examYear = null;
+          existing.publishedAt = publishedIso;
+          existing.sourceUrl = sourceUrl;
+          existing.source = 'cumulative';
+          newestDedicatedOrder.set(key, cumOrder);
+        }
+      } else {
+        semesters.push({
+          key,
+          curriculumSlug: curriculum,
+          semester: sem,
+          examYear: null,
+          status,
+          gpa,
+          cgpa: null,
+          institute: null,
+          technology: null,
+          subjects: [],
+          pendingSubjects: [],
+          clearedSubjects: [],
+          publishedAt: publishedIso,
+          sourceUrl,
+          source: 'cumulative',
+          history: [],
+        });
+        newestDedicatedOrder.set(key, cumOrder); // older cumulative docs must not override this
+      }
+    }
+    // The board's `ref_sub:` list names the student's still-unpassed subjects
+    // even when the exam semester itself passed — feed the top badge with it.
+    if (entries.some((e) => typeof e.v !== 'number')) {
+      for (const s of cum.subjects ?? []) {
+        const code = String((s as { code?: string }).code ?? '');
+        if (code) pendingAll.add(code);
+      }
+    }
+  }
+
+  // Top-level pending = what the NEWEST view of every semester says, plus the
+  // cumulative book's outstanding ref_sub codes. Older sheets that a newer
+  // book superseded no longer count as pending.
+  for (const s of semesters) {
+    for (const code of s.pendingSubjects) pendingAll.add(code);
   }
 
   semesters.sort((a, b) => (a.semester ?? 0) - (b.semester ?? 0));

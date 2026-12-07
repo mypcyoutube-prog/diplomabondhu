@@ -124,6 +124,43 @@ describe('BTEB ingest endpoints (service-token protected)', () => {
     expect(res.body.data.duplicates).toBe(1);
   });
 
+  it('backfills semesterGpas onto an existing row on re-ingest without touching other fields', async () => {
+    const f = await request(app).post('/api/v1/bteb/ingest/result-file').set(auth())
+      .send({ sourceUrl: 'https://bteb.gov.bd/uploads/cum7.pdf', sha256: 'c'.repeat(64), examYear: 2026, semester: 7 });
+    const id = f.body.data.resultFileId as string;
+
+    // First ingest: an older parser version without the gpa-map.
+    await request(app).post('/api/v1/bteb/ingest/records').set(auth())
+      .send({ records: [{ resultFileId: id, roll: '712990', gpa: 3.54, status: 'pass', examYear: 2026, semester: 7 }] });
+    // Re-ingest (re-parse): the cumulative gpa-map is now extracted.
+    const res = await request(app).post('/api/v1/bteb/ingest/records').set(auth())
+      .send({ records: [{
+        resultFileId: id, roll: '712990', gpa: 3.54, status: 'pass', examYear: 2026, semester: 7,
+        semesterGpas: { gpa1: 3.3, gpa2: 3.12, gpa5: 'ref', gpa7: 3.54 }, examSemester: 7
+      }] });
+    expect(res.status).toBe(201);
+    expect(res.body.data.inserted).toBe(0); // duplicate row…
+    expect(res.body.data.duplicates).toBe(1); // …but the map is backfilled
+
+    const { BtebResultRecord } = await import('../models/bteb-result-record.model');
+    const doc = await BtebResultRecord.findOne({ roll: '712990' }).lean() as { semesterGpas?: Record<string, unknown>; examSemester?: number; gpa?: number };
+    expect(doc.semesterGpas).toEqual({ gpa1: 3.3, gpa2: 3.12, gpa5: 'ref', gpa7: 3.54 });
+    expect(doc.examSemester).toBe(7);
+    expect(doc.gpa).toBe(3.54);
+  });
+
+  it('rejects a malformed semesterGpas map (bad token / bad key)', async () => {
+    const f = await request(app).post('/api/v1/bteb/ingest/result-file').set(auth())
+      .send({ sourceUrl: 'https://bteb.gov.bd/uploads/cum8.pdf', sha256: 'd'.repeat(64), examYear: 2026, semester: 8 });
+    const id = f.body.data.resultFileId as string;
+    const bad = await request(app).post('/api/v1/bteb/ingest/records').set(auth())
+      .send({ records: [{ resultFileId: id, roll: '700001', semesterGpas: { gpa8: 'maybe' } }] });
+    expect(bad.status).toBe(400);
+    const badKey = await request(app).post('/api/v1/bteb/ingest/records').set(auth())
+      .send({ records: [{ resultFileId: id, roll: '700001', semesterGpas: { semester8: 3.5 } }] });
+    expect(badKey.status).toBe(400);
+  });
+
   it('reports records referencing non-existent result files via invalidFileRefs (nothing inserted)', async () => {
     const res = await request(app).post('/api/v1/bteb/ingest/records').set(auth())
       .send({ records: [{ resultFileId: new Types.ObjectId().toString(), roll: '670999' }] });

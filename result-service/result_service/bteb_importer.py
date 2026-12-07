@@ -399,6 +399,11 @@ class BtebImporter:
                 **({"name": rec.name} if rec.name else {}),
                 **({"institute": rec.institute} if rec.institute else {}),
                 **({"status": normalize_status(rec.status)} if normalize_status(rec.status) else {}),
+                # Cumulative (gpa-map) sheets carry every semester's GPA on one
+                # line — shipped verbatim so the marksheet can show ALL
+                # semesters, not just the sheet's own exam semester.
+                **({"semesterGpas": rec.semester_gpas} if rec.semester_gpas else {}),
+                **({"examSemester": rec.exam_semester} if rec.exam_semester else {}),
                 "subjects": rec.subjects or [],
                 "raw": {"line": (rec.raw or {}).get("line", "")[:500],
                         "sourceUrl": item.url},
@@ -547,6 +552,11 @@ class BtebImporter:
                 **({"name": rec.name} if rec.name else {}),
                 **({"institute": rec.institute} if rec.institute else {}),
                 **({"status": normalize_status(rec.status)} if normalize_status(rec.status) else {}),
+                # Cumulative (gpa-map) sheets carry every semester's GPA on one
+                # line — shipped verbatim so the marksheet can show ALL
+                # semesters, not just the sheet's own exam semester.
+                **({"semesterGpas": rec.semester_gpas} if rec.semester_gpas else {}),
+                **({"examSemester": rec.exam_semester} if rec.exam_semester else {}),
                 "subjects": rec.subjects or [],
                 "raw": {"line": (rec.raw or {}).get("line", "")[:500]},
             })

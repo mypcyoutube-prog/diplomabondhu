@@ -205,6 +205,8 @@ class BtebMarksheetSemester {
   final String? publishedAt;
   final String? sourceUrl;
   final List<BtebMarksheetHistoryRow> history;
+  /// 'cumulative' = surfaced from the institute-wise gpa-map result book.
+  final String? source;
 
   const BtebMarksheetSemester({
     required this.key,
@@ -221,6 +223,7 @@ class BtebMarksheetSemester {
     this.publishedAt,
     this.sourceUrl,
     this.history = const [],
+    this.source,
   });
 
   bool get passed => status == 'pass';
@@ -247,6 +250,7 @@ class BtebMarksheetSemester {
         history: (json['history'] as List? ?? [])
             .map((e) => BtebMarksheetHistoryRow.fromJson(e as Map<String, dynamic>))
             .toList(),
+        source: json['source'] as String?,
       );
 }
 

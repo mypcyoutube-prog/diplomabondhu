@@ -85,6 +85,17 @@ def test_referred_record_multiline_with_ref_subjects() -> None:
     assert rec.semester_gpas["gpa4"] == 3.30
 
 
+def test_ref_tokens_kept_verbatim_in_semester_gpas() -> None:
+    # 'ref' must survive as the board's own token — collapsing it to None
+    # would erase the pass/fail distinction the marksheet needs.
+    rec = _rec("712990 { gpa7: 3.54, gpa5: ref, gpa1: 3.30, ref_sub: 28553(T) }")
+    assert rec is not None
+    assert rec.semester_gpas["gpa7"] == 3.54
+    assert rec.semester_gpas["gpa5"] == "ref"
+    assert rec.semester_gpas["gpa1"] == 3.30
+    assert rec.exam_semester == 7
+
+
 def test_dropped_section_marks_dropped_status() -> None:
     rec = _rec("718315 { gpa7: 3.19, gpa6: ref, gpa5: 2.91, ref_sub: 25841(T) }", intro="dropped")
     assert rec is not None
