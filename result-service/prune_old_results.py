@@ -58,6 +58,54 @@ def find_db(client: MongoClient) -> str:
     raise SystemExit("ERROR: no database with 'btebresultrecords' found")
 
 
+def restamp_all(db, client: MongoClient) -> None:
+    """Re-derive examYear/curriculumSlug/semester for EVERY registered gazette
+    from the official results page using the CURRENT parser, and fix any file
+    whose stored metadata disagrees. Also backfills the changed metadata onto
+    the file's records. Read-only for records other than those three fields.
+    Gazeles not on the results page (old notice attachments) are left alone."""
+    files = db["btebresultfiles"]
+    records = db["btebresultrecords"]
+    print("restamp-all: re-walking the official results page (public, read-only)...")
+    fetcher = BtebFetcher()
+    items = results_page.discover_result_pdfs(
+        fetcher, progress=lambda msg: print(f"  {msg}"))
+    meta_by_url = {}
+    for item in items:
+        meta_by_url[item.url] = results_page.parse_gazette_title(item.title)
+    print(f"restamp-all: {len(meta_by_url):,} gazette URLs discovered")
+
+    fields = ("examYear", "curriculumSlug", "semester")
+    changed: list = []
+    total = files.count_documents({})
+    for f in files.find({}, {"sourceUrl": 1, **{k: 1 for k in fields}}):
+        meta = meta_by_url.get(f.get("sourceUrl"))
+        if not meta:
+            continue
+        new = {k: meta[k] for k in fields if meta.get(k) is not None}
+        old = {k: f.get(k) for k in fields if f.get(k) is not None}
+        if new == old:
+            continue
+        # Never blank out a value the current parser cannot determine.
+        merged = {**old, **new}
+        if merged == old:
+            continue
+        files.update_one({"_id": f["_id"]}, {"$set": merged})
+        changed.append((f["_id"], old, merged))
+        print(f"  file {f['_id']}: {old} -> {merged}", flush=True)
+    print(f"restamp-all: {len(changed)}/{total} files re-stamped")
+
+    if not changed:
+        return
+    print("restamp-all: backfilling records (per-file updateMany, index-backed)...")
+    for i, (fid, _old, merged) in enumerate(changed, 1):
+        set_fields = {k: v for k, v in merged.items() if v is not None}
+        records.update_many({"resultFileId": fid}, {"$set": set_fields})
+        if i % 50 == 0:
+            print(f"  {i}/{len(changed)} files backfilled", flush=True)
+    print("restamp-all: records backfill complete")
+
+
 def repair_years(db, client: MongoClient) -> None:
     files = db["btebresultfiles"]
     records = db["btebresultrecords"]
@@ -198,6 +246,9 @@ def main() -> int:
                     help="delete records with examYear below this (default 2022)")
     ap.add_argument("--skip-repair", action="store_true",
                     help="do not re-walk the results page (no network)")
+    ap.add_argument("--restamp-all", action="store_true",
+                    help="re-check EVERY gazette's year/curriculum/semester with the "
+                         "current parser and fix mismatches (nothing is deleted)")
     args = ap.parse_args()
 
     root = os.path.dirname(os.path.abspath(__file__))
@@ -221,6 +272,8 @@ def main() -> int:
         return 0
     if not args.skip_repair:
         repair_years(db, client)
+    if args.restamp_all:
+        restamp_all(db, client)
     if args.apply:
         apply_delete(db, args.keep_from)
     else:
