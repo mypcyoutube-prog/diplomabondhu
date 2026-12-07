@@ -212,28 +212,44 @@ _CURRICULUM_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 
+# Year/semester patterns use lookarounds instead of \b: in gazette file names
+# like "FORESTRY_RESULT_2026.pdf" the digits sit next to underscores, and \b
+# treats "_" as a word character — so "2026"/"3rd" were silently never found.
+_YEAR_RE = re.compile(r"(?<![0-9])(20[0-2]\d)(?![0-9])")
+_ORDINAL_RE = re.compile(r"(?<![0-9a-zA-Z])([1-8])(?:st|nd|rd|th)(?![0-9a-zA-Z])", re.IGNORECASE)
+
+
 def parse_gazette_title(title: str) -> dict:
     """Extract exam metadata from a results-page item title.
 
     Titles look like "Diploma in Engineering Result, 2019/Semester 1/RESULT_2nd.pdf".
     Regulation years can also appear in folder names ("2016 Regulation"), so the
-    exam year is the LATEST year mentioned. Unknown parts stay None — never guessed.
+    exam year is the LATEST year mentioned (file names count — they often carry
+    the real exam year). The curriculum keyword is matched on the file name
+    FIRST (folders are often shared across curriculums), then on the whole
+    title. Unknown parts stay None — never guessed.
     """
     text = title or ""
-    years = [int(y) for y in re.findall(r"\b(20[0-2]\d)\b", text)]
+    years = [int(y) for y in _YEAR_RE.findall(text)]
     exam_year = max(years) if years else None
     semester = None
     match = (re.search(r"([1-8])(?:st|nd|rd|th)?[-\s]+Semester", text, re.IGNORECASE)
-             or re.search(r"Semester[-\s]*([1-8])", text, re.IGNORECASE))
+             or re.search(r"Semester[-\s]*([1-8])", text, re.IGNORECASE)
+             # bare file-name ordinals: "RESULT_3rd_Marine_Trade.pdf" → 3
+             or _ORDINAL_RE.search(text))
     if match:
         semester = int(match.group(1))
     lower = text.lower()
-    curriculum_slug = None
-    for slug, keywords in _CURRICULUM_KEYWORDS:
-        if any(keyword in lower for keyword in keywords):
-            curriculum_slug = slug
-            break
     file_name = text.rsplit("/", 1)[-1].strip() or None
+    curriculum_slug = None
+    scopes = ([file_name.lower()] if file_name else []) + [lower]
+    for scope_lower in scopes:
+        for slug, keywords in _CURRICULUM_KEYWORDS:
+            if any(keyword in scope_lower for keyword in keywords):
+                curriculum_slug = slug
+                break
+        if curriculum_slug:
+            break
     return {
         "examYear": exam_year,
         "semester": semester,

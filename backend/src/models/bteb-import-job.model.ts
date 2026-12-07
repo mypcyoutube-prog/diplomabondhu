@@ -30,7 +30,8 @@ export interface IBtebImportJob extends mongoose.Document {
   startedAt?: Date | null;
   finishedAt?: Date | null;
   error?: string | null;
-  triggeredBy: 'admin' | 'manual';
+  // 'cron' = queued automatically by the Python notice scheduler.
+  triggeredBy: 'admin' | 'manual' | 'cron';
   createdBy?: mongoose.Types.ObjectId;
 }
 
@@ -60,7 +61,10 @@ const schema = new Schema<IBtebImportJob>({
   startedAt: Date,
   finishedAt: Date,
   error: { type: String, maxlength: 2000 },
-  triggeredBy: { type: String, enum: ['admin', 'manual'], default: 'admin' },
+  // 'cron' MUST be accepted here: the automatic scheduler inserts cron jobs
+  // directly, and every progress update re-saves the doc — a missing enum
+  // value made Mongoose reject each progress push with a 400.
+  triggeredBy: { type: String, enum: ['admin', 'manual', 'cron'], default: 'admin' },
   createdBy: { type: Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true, optimisticConcurrency: true });
 

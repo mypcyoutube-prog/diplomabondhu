@@ -254,8 +254,10 @@ class BtebImporter:
     @staticmethod
     def _title_year(title: str) -> int | None:
         """Latest 4-digit exam year mentioned in a results-page item title
-        (folder paths may also carry regulation years, hence max())."""
-        years = [int(y) for y in re.findall(r"\b(20[0-2]\d)\b", title or "")]
+        (folder paths may also carry regulation years, hence max()). Lookarounds
+        instead of \b: file names like "..._RESULT_2026.pdf" hold the year next
+        to an underscore, which \b wrongly treats as a word character."""
+        years = [int(y) for y in re.findall(r"(?<![0-9])(20[0-2]\d)(?![0-9])", title or "")]
         return max(years) if years else None
 
     def _run_results_page(self, job_id: str, job: dict[str, Any],

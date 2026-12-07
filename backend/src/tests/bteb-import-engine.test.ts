@@ -37,6 +37,32 @@ describe('BTEB import engine endpoints (Phase C)', () => {
     expect((await request(app).post('/api/v1/bteb/ingest/import-job/000000000000000000000001/progress').set('Authorization', 'Bearer wrong')).status).toBe(401);
   });
 
+  it('accepts progress pushes on a cron-queued job (raw scheduler insert)', async () => {
+    // Regression: the Python scheduler inserts cron jobs directly with
+    // triggeredBy: 'cron'. The Mongoose enum lacked 'cron', so every progress
+    // save failed validation → 400, and the job doc froze at queued 0/0 even
+    // while the importer was actually working.
+    const job = await BtebImportJob.create({
+      kind: 'results', status: 'queued', totalItems: 0, processedItems: 0,
+      newItems: 0, duplicateItems: 0, failedItems: 0,
+      filters: { resultsPage: true, minYear: 2023 },
+      triggeredBy: 'cron'
+    });
+    const jobId = String(job._id);
+
+    const start = await request(app)
+      .post(`/api/v1/bteb/ingest/import-job/${jobId}/progress`).set(auth())
+      .send({ status: 'running', startedAt: new Date().toISOString(), error: null, finishedAt: null });
+    expect(start.status).toBe(200);
+    expect(start.body.data.status).toBe('running');
+
+    const mid = await request(app)
+      .post(`/api/v1/bteb/ingest/import-job/${jobId}/progress`).set(auth())
+      .send({ totalItems: 500, processedItems: 12, newItems: 10, duplicateItems: 1, failedItems: 1 });
+    expect(mid.status).toBe(200);
+    expect(mid.body.data.processedItems).toBe(12);
+  });
+
   it('returns 404 for progress on an unknown import job', async () => {
     const res = await request(app)
       .post('/api/v1/bteb/ingest/import-job/000000000000000000000001/progress')

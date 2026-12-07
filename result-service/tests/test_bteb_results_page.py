@@ -344,6 +344,44 @@ def test_parse_gazette_title_prefers_latest_year_and_handles_suffix_semesters() 
     assert parse_gazette_title("some untitled gazette")["examYear"] is None
 
 
+def test_parse_gazette_title_handles_underscore_file_names() -> None:
+    """Real results-page items seen in production: the year/ordinal sits next to
+    underscores in the file name, which \\b never matched."""
+    from result_service.bteb_results_page import parse_gazette_title
+
+    meta = parse_gazette_title(
+        "Diploma in Marine Trade Result 2026/RESULT_3rd_Marine_Trade.pdf")
+    assert meta["examYear"] == 2026
+    assert meta["semester"] == 3, "bare file-name ordinals must count as semester"
+
+    meta = parse_gazette_title(
+        "Diploma in Forestry Result 2025/FORESTRY_RESULT_2026.pdf")
+    assert meta["examYear"] == 2026, "year inside the file name must be found"
+
+    meta = parse_gazette_title(
+        "Diploma in Engineering Result 2026/RESULT_1st_2022_Regulation.pdf")
+    assert meta["examYear"] == 2026
+    assert meta["semester"] == 1
+
+
+def test_parse_gazette_title_matches_curriculum_on_file_name_first() -> None:
+    """Shared folders list every curriculum — the file name is the truthful one."""
+    from result_service.bteb_results_page import parse_gazette_title
+
+    meta = parse_gazette_title(
+        "Diploma in Agriculture Result 2025/LIVESTOCK_RESULT_2025.pdf")
+    assert meta["curriculumSlug"] == "diploma-in-livestock"
+
+    meta = parse_gazette_title(
+        "Diploma in Agriculture Result 2025/FORESTRY_RESULT_2026.pdf")
+    assert meta["curriculumSlug"] == "diploma-in-forestry"
+
+    # No keyword in the file name → fall back to the folder title.
+    meta = parse_gazette_title(
+        "Diploma in Fisheries Result 2024/RESULT_final.pdf")
+    assert meta["curriculumSlug"] == "diploma-in-fisheries"
+
+
 def test_results_page_import_stamps_exam_metadata(monkeypatch, tmp_path: Path) -> None:
     gazette_pdf = tmp_path / "gazette.pdf"
     make_text_pdf(gazette_pdf, GAZETTE_LINES)
