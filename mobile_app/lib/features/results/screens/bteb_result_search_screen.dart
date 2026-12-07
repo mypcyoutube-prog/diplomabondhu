@@ -371,8 +371,9 @@ class _BtebResultSearchScreenState extends ConsumerState<BtebResultSearchScreen>
         return 'উত্তীর্ণ';
       case 'fail':
         return 'অকৃতকার্য';
-      case 'refer':
-        return 'রেফার (আংশিক অকৃতকার্য)';
+      case 'referred':
+      case 'refer': // legacy value imported before the rename
+        return 'রেফার্ড (আংশিক অকৃতকার্য)';
       default:
         return 'ফলাফল পাওয়া গেছে';
     }

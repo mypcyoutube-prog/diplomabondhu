@@ -925,15 +925,15 @@ def _feed_gazette_text(text: str, add: Callable[[ParsedRecord | None], None],
 
 def normalize_status(status: str | None) -> str | None:
     """Map parser outcome labels onto the Node ingest enum
-    (pass | fail | refer | unknown). The parser keeps its richer labels
+    (pass | fail | referred | unknown). The parser keeps its richer labels
     (referred / expelled / dropped) internally; the API contract is narrower."""
     if status is None:
         return None
     mapping = {
         "pass": "pass",
         "fail": "fail",
-        "refer": "refer",
-        "referred": "refer",
+        "refer": "referred",
+        "referred": "referred",
         "expelled": "fail",
         "dropped": "fail",
         "unknown": "unknown",

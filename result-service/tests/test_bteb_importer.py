@@ -120,7 +120,8 @@ def test_gazette_detection_threshold(tmp_path: Path) -> None:
 
 def test_normalize_status_mapping() -> None:
     assert normalize_status("pass") == "pass"
-    assert normalize_status("referred") == "refer"
+    assert normalize_status("referred") == "referred"
+    assert normalize_status("refer") == "referred"
     assert normalize_status("expelled") == "fail"
     assert normalize_status("dropped") == "fail"
     assert normalize_status(None) is None

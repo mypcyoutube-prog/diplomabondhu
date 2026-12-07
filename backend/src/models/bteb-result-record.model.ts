@@ -31,7 +31,7 @@ export interface IBtebResultRecord extends mongoose.Document {
   technology?: string;
   cgpa?: number;
   gpa?: number;
-  status?: 'pass' | 'fail' | 'refer' | 'unknown';
+  status?: 'pass' | 'fail' | 'referred' | 'unknown';
   subjects: IBtebResultSubject[];
   sourceUrl?: string;
   createdAt?: Date;
@@ -60,7 +60,7 @@ const schema = new Schema<IBtebResultRecord>({
   technology: { type: String, trim: true, maxlength: 300 },
   cgpa: { type: Number, min: 0, max: 4 },
   gpa: { type: Number, min: 0, max: 4 },
-  status: { type: String, enum: ['pass', 'fail', 'refer', 'unknown'] },
+  status: { type: String, enum: ['pass', 'fail', 'referred', 'unknown'] },
   subjects: { type: [subjectSchema], default: [] },
   sourceUrl: { type: String, maxlength: 1000 },
   deletedAt: { type: Date, default: null }

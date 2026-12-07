@@ -107,7 +107,7 @@ export const resultRecordIngestSchema = z.object({
   technology: z.string().trim().max(300).optional(),
   cgpa: z.number().min(0).max(4).optional(),
   gpa: z.number().min(0).max(4).optional(),
-  status: z.enum(['pass', 'fail', 'refer', 'unknown']).optional(),
+  status: z.enum(['pass', 'fail', 'referred', 'unknown']).optional(),
   // Exam metadata stamped from the official results-page title so records
   // support year filtering and year-based pruning.
   curriculumSlug: z.string().trim().max(100).optional(),
