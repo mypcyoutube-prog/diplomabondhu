@@ -192,6 +192,13 @@ export function btebPublicRoutes(env: Env) {
     } catch (err) { next(err); }
   });
 
+  router.get('/marksheet/:roll', validate({ params: z.object({ roll: z.string().trim().min(1).max(50) }) }), async (req, res, next) => {
+    try {
+      const { roll } = (req as unknown as Validated<{ roll: string }>).validatedParams!;
+      return ok(res, await svc.buildMarksheet(roll));
+    } catch (err) { next(err); }
+  });
+
   router.get('/meta', async (_req, res, next) => {
     try {
       return ok(res, await svc.searchMeta());

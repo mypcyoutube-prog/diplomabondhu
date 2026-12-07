@@ -317,7 +317,9 @@ export interface BtebExamInfo {
 export async function searchRecords(opts: BtebSearchOptions) {
   const filter: FilterQuery<IBtebResultRecord> = { roll: opts.roll };
   if (opts.registrationNo) filter.registrationNo = opts.registrationNo;
-  const { items, meta } = await paginate(BtebResultRecord, filter, opts.page, opts.limit, { createdAt: -1 });
+  // Exam-aware order: a later correction gazette (higher examYear, then the
+  // newer file) always ranks above the older sheet it corrected.
+  const { items, meta } = await paginate(BtebResultRecord, filter, opts.page, opts.limit, { examYear: -1, semester: -1, createdAt: -1 });
   const fileIds = [...new Set((items as IBtebResultRecord[]).map((r) => String(r.resultFileId)))];
   const files = await BtebResultFile.find({ _id: { $in: fileIds }, deletedAt: null }).lean();
   const fileMap = new Map(files.map((f) => [String(f._id), f]));
@@ -343,6 +345,174 @@ export async function searchRecords(opts: BtebSearchOptions) {
  * that actually exist in the imported official gazettes (DB) — no hardcoded
  * values, no fake options.
  */
+/* ---- Official marksheet view (latest-per-semester + refer history) ---- */
+
+export interface BtebMarksheetSubject {
+  code?: string;
+  name?: string;
+  grade?: string;
+  gpa?: number;
+}
+
+export interface BtebMarksheetHistoryRow {
+  examYear?: number | null;
+  semester?: number | null;
+  status?: string | null;
+  gpa?: number | null;
+  subjects: BtebMarksheetSubject[];
+  publishedAt?: string | null;
+  sourceUrl?: string | null;
+}
+
+export interface BtebMarksheetSemester {
+  key: string;
+  curriculumSlug?: string | null;
+  semester?: number | null;
+  examYear?: number | null;
+  status?: string | null;
+  gpa?: number | null;
+  cgpa?: number | null;
+  institute?: string | null;
+  technology?: string | null;
+  subjects: BtebMarksheetSubject[];
+  pendingSubjects: string[];
+  clearedSubjects: string[];
+  publishedAt?: string | null;
+  sourceUrl?: string | null;
+  history: BtebMarksheetHistoryRow[];
+}
+
+export interface BtebMarksheet {
+  roll: string;
+  name?: string | null;
+  curriculumSlug?: string | null;
+  institute?: string | null;
+  semesters: BtebMarksheetSemester[];
+  yetToPassCodes: string[];
+  yetToPassCount: number;
+}
+
+/**
+ * Academic journey for a roll built ONLY from extracted official records.
+ *
+ * - Records are grouped per (curriculum, semester); the newest gazette wins
+ *   for the headline row (a board-challenge correction supersedes the sheet
+ *   it corrected), while every older appearance is kept in `history`.
+ * - `pendingSubjects` lists subject codes still referred in the newest sheet
+ *   for that semester — the honest "yet to pass" badge source.
+ * - `clearedSubjects` lists codes that were referred in an older sheet of the
+ *   SAME semester and no longer appear in the newest one (ref → pass).
+ * - Nothing is inferred beyond that: fields absent from the PDFs stay absent.
+ */
+export async function buildMarksheet(roll: string): Promise<BtebMarksheet> {
+  const docs = (await BtebResultRecord
+    .find({ roll, deletedAt: null })
+    .sort({ examYear: 1, createdAt: 1, _id: 1 })
+    .limit(300)
+    .lean()) as unknown as IBtebResultRecord[];
+
+  const fileIds = [...new Set(docs.map((d) => String(d.resultFileId)))];
+  const files = await BtebResultFile.find({ _id: { $in: fileIds }, deletedAt: null }).lean();
+  const fileMap = new Map(files.map((f) => [String(f._id), f]));
+
+  interface Row {
+    doc: IBtebResultRecord;
+    curriculum: string | null;
+    semester: number | null;
+    examYear: number | null;
+    publishedAt: Date | null;
+    fileOrder: number;
+  }
+  const groups = new Map<string, Row[]>();
+  for (const doc of docs) {
+    const f = fileMap.get(String(doc.resultFileId));
+    const row: Row = {
+      doc,
+      curriculum: doc.curriculumSlug ?? f?.curriculumSlug ?? null,
+      semester: doc.semester ?? f?.semester ?? null,
+      examYear: doc.examYear ?? f?.examYear ?? null,
+      publishedAt: ((f as { createdAt?: Date } | undefined)?.createdAt) ?? doc.createdAt ?? null,
+      // ObjectId's first 4 bytes are a creation timestamp — a stable proxy for
+      // which gazette file was imported later.
+      fileOrder: parseInt(String(doc.resultFileId).slice(0, 8), 16),
+    };
+    const key = `${row.curriculum ?? ''}|${row.semester ?? ''}`;
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+
+  const semesters: BtebMarksheetSemester[] = [];
+  const pendingAll = new Set<string>();
+  for (const [key, rows] of groups) {
+    // Newest = highest examYear, then the newest file (ObjectId embeds a timestamp).
+    rows.sort((a, b) => {
+      const ya = a.examYear ?? 0;
+      const yb = b.examYear ?? 0;
+      if (ya !== yb) return ya - yb;
+      return a.fileOrder - b.fileOrder;
+    });
+    const latest = rows[rows.length - 1];
+    const pendingSubjects: string[] = [];
+    if (latest.doc.status === 'referred' || latest.doc.status === 'fail') {
+      for (const s of latest.doc.subjects ?? []) {
+        if (s.code && !pendingSubjects.includes(String(s.code))) pendingSubjects.push(String(s.code));
+      }
+    }
+    for (const code of pendingSubjects) pendingAll.add(code);
+
+    // ref -> pass: a subject referred in an older sheet of the SAME semester
+    // that is no longer pending in the newest sheet (a pass sheet has no
+    // pending subjects, so every previously-referred code counts as cleared).
+    const latestPending = new Set(pendingSubjects);
+    const clearedSubjects: string[] = [];
+    for (const prev of rows.slice(0, -1)) {
+      if (prev.doc.status !== 'referred' && prev.doc.status !== 'fail') continue;
+      for (const s of prev.doc.subjects ?? []) {
+        const code = String(s.code ?? '');
+        if (code && !latestPending.has(code) && !clearedSubjects.includes(code)) clearedSubjects.push(code);
+      }
+    }
+
+    semesters.push({
+      key,
+      curriculumSlug: latest.curriculum,
+      semester: latest.semester,
+      examYear: latest.examYear,
+      status: latest.doc.status ?? null,
+      gpa: latest.doc.gpa ?? null,
+      cgpa: latest.doc.cgpa ?? null,
+      institute: latest.doc.institute ?? null,
+      technology: latest.doc.technology ?? null,
+      subjects: latest.doc.subjects ?? [],
+      pendingSubjects,
+      clearedSubjects,
+      publishedAt: latest.publishedAt ? latest.publishedAt.toISOString() : null,
+      sourceUrl: (fileMap.get(String(latest.doc.resultFileId))?.sourceUrl as string | undefined) ?? latest.doc.sourceUrl ?? null,
+      history: rows.map((r) => ({
+        examYear: r.examYear,
+        semester: r.semester,
+        status: r.doc.status ?? null,
+        gpa: r.doc.gpa ?? null,
+        subjects: r.doc.subjects ?? [],
+        publishedAt: r.publishedAt ? r.publishedAt.toISOString() : null,
+        sourceUrl: (fileMap.get(String(r.doc.resultFileId))?.sourceUrl as string | undefined) ?? r.doc.sourceUrl ?? null,
+      })),
+    });
+  }
+
+  semesters.sort((a, b) => (a.semester ?? 0) - (b.semester ?? 0));
+  return {
+    roll,
+    name: docs.find((d) => d.name)?.name ?? null,
+    curriculumSlug: semesters.find((s) => s.curriculumSlug)?.curriculumSlug ?? null,
+    institute: docs.find((d) => d.institute)?.institute ?? null,
+    semesters,
+    yetToPassCodes: [...pendingAll].sort(),
+    yetToPassCount: pendingAll.size,
+  };
+}
+
 export async function searchMeta() {
   const curriculums = await BtebCurriculum.find({ deletedAt: null })
     .sort({ slug: 1 })
