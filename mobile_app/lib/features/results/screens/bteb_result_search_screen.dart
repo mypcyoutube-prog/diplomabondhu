@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/bteb_result.dart';
@@ -356,6 +357,16 @@ class _BtebResultSearchScreenState extends ConsumerState<BtebResultSearchScreen>
                         icon: const Icon(Icons.picture_as_pdf_rounded),
                       ),
                   ],
+                ),
+                const SizedBox(height: 4),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => context
+                        .push('/results/bteb-marksheet/${hit.roll}'),
+                    icon: const Icon(Icons.receipt_long_rounded, size: 18),
+                    label: const Text('সম্পূর্ণ মার্কশিট দেখুন'),
+                  ),
                 ),
               ],
             ),

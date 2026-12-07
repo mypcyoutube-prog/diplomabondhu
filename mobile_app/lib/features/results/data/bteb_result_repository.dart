@@ -27,3 +27,11 @@ class BtebResultRepository {
     return BtebSearchMeta.fromJson(res.data);
   }
 }
+
+  /// Full official marksheet for a roll: latest gazette wins per semester,
+  /// older gazettes stay in history (ref → pass), plus the honest
+  /// "yet to pass" badge data.
+  Future<BtebMarksheet> marksheet(String roll) async {
+    final res = await _client.getMap('/bteb/marksheet/$roll');
+    return BtebMarksheet.fromJson(res.data);
+  }

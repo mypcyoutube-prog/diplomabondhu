@@ -23,6 +23,7 @@ import '../../features/home/screens/home_screen.dart';
 import '../../features/library/screens/bookmarks_screen.dart';
 import '../../features/library/screens/library_screen.dart';
 import '../../features/results/screens/bteb_result_search_screen.dart';
+import '../../features/results/screens/bteb_marksheet_screen.dart';
 import '../../features/notices/screens/notices_screen.dart';
 import '../../features/notices/screens/notice_detail_screen.dart';
 import '../../features/library/screens/material_detail_screen.dart';
@@ -143,6 +144,12 @@ final rootRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/results/bteb-search',
         builder: (context, state) => const BtebResultSearchScreen(),
+      ),
+      GoRoute(
+        path: '/results/bteb-marksheet/:roll',
+        builder: (context, state) => BtebMarksheetScreen(
+          roll: state.pathParameters['roll'] ?? '',
+        ),
       ),
       GoRoute(
         path: '/subjects',

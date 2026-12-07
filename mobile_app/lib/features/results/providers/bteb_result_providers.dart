@@ -67,3 +67,9 @@ class BtebSearchController extends Notifier<BtebSearchState> {
 final btebSearchProvider =
     NotifierProvider<BtebSearchController, BtebSearchState>(
         BtebSearchController.new);
+
+/// Full official marksheet for a roll (latest-per-semester + refer history).
+final btebMarksheetProvider =
+    FutureProvider.family<BtebMarksheet, String>((ref, roll) {
+  return ref.watch(btebResultRepositoryProvider).marksheet(roll);
+});

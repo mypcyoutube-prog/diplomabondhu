@@ -137,3 +137,148 @@ class BtebSearchMeta {
             .toList(),
       );
 }
+
+/* ---- Official marksheet (latest-per-semester + refer history) ---- */
+
+class BtebMarksheetSubject {
+  final String? code;
+  final String? name;
+  final String? grade;
+  final num? gpa;
+
+  const BtebMarksheetSubject({this.code, this.name, this.grade, this.gpa});
+
+  factory BtebMarksheetSubject.fromJson(Map<String, dynamic> json) =>
+      BtebMarksheetSubject(
+        code: json['code'] as String?,
+        name: json['name'] as String?,
+        grade: json['grade'] as String?,
+        gpa: json['gpa'] as num?,
+      );
+}
+
+class BtebMarksheetHistoryRow {
+  final int? examYear;
+  final int? semester;
+  final String? status;
+  final num? gpa;
+  final List<BtebMarksheetSubject> subjects;
+  final String? publishedAt;
+  final String? sourceUrl;
+
+  const BtebMarksheetHistoryRow({
+    this.examYear,
+    this.semester,
+    this.status,
+    this.gpa,
+    this.subjects = const [],
+    this.publishedAt,
+    this.sourceUrl,
+  });
+
+  factory BtebMarksheetHistoryRow.fromJson(Map<String, dynamic> json) =>
+      BtebMarksheetHistoryRow(
+        examYear: (json['examYear'] as num?)?.toInt(),
+        semester: (json['semester'] as num?)?.toInt(),
+        status: json['status'] as String?,
+        gpa: json['gpa'] as num?,
+        subjects: (json['subjects'] as List? ?? [])
+            .map((e) => BtebMarksheetSubject.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        publishedAt: json['publishedAt'] as String?,
+        sourceUrl: json['sourceUrl'] as String?,
+      );
+}
+
+class BtebMarksheetSemester {
+  final String key;
+  final String? curriculumSlug;
+  final int? semester;
+  final int? examYear;
+  final String? status;
+  final num? gpa;
+  final num? cgpa;
+  final String? institute;
+  final List<BtebMarksheetSubject> subjects;
+  final List<String> pendingSubjects;
+  final List<String> clearedSubjects;
+  final String? publishedAt;
+  final String? sourceUrl;
+  final List<BtebMarksheetHistoryRow> history;
+
+  const BtebMarksheetSemester({
+    required this.key,
+    this.curriculumSlug,
+    this.semester,
+    this.examYear,
+    this.status,
+    this.gpa,
+    this.cgpa,
+    this.institute,
+    this.subjects = const [],
+    this.pendingSubjects = const [],
+    this.clearedSubjects = const [],
+    this.publishedAt,
+    this.sourceUrl,
+    this.history = const [],
+  });
+
+  bool get passed => status == 'pass';
+
+  factory BtebMarksheetSemester.fromJson(Map<String, dynamic> json) =>
+      BtebMarksheetSemester(
+        key: json['key'] as String? ?? '',
+        curriculumSlug: json['curriculumSlug'] as String?,
+        semester: (json['semester'] as num?)?.toInt(),
+        examYear: (json['examYear'] as num?)?.toInt(),
+        status: json['status'] as String?,
+        gpa: json['gpa'] as num?,
+        cgpa: json['cgpa'] as num?,
+        institute: json['institute'] as String?,
+        subjects: (json['subjects'] as List? ?? [])
+            .map((e) => BtebMarksheetSubject.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        pendingSubjects:
+            (json['pendingSubjects'] as List? ?? []).map((e) => e as String).toList(),
+        clearedSubjects:
+            (json['clearedSubjects'] as List? ?? []).map((e) => e as String).toList(),
+        publishedAt: json['publishedAt'] as String?,
+        sourceUrl: json['sourceUrl'] as String?,
+        history: (json['history'] as List? ?? [])
+            .map((e) => BtebMarksheetHistoryRow.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class BtebMarksheet {
+  final String roll;
+  final String? name;
+  final String? curriculumSlug;
+  final String? institute;
+  final List<BtebMarksheetSemester> semesters;
+  final List<String> yetToPassCodes;
+  final int yetToPassCount;
+
+  const BtebMarksheet({
+    required this.roll,
+    this.name,
+    this.curriculumSlug,
+    this.institute,
+    this.semesters = const [],
+    this.yetToPassCodes = const [],
+    this.yetToPassCount = 0,
+  });
+
+  factory BtebMarksheet.fromJson(Map<String, dynamic> json) => BtebMarksheet(
+        roll: json['roll'] as String? ?? '',
+        name: json['name'] as String?,
+        curriculumSlug: json['curriculumSlug'] as String?,
+        institute: json['institute'] as String?,
+        semesters: (json['semesters'] as List? ?? [])
+            .map((e) => BtebMarksheetSemester.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        yetToPassCodes:
+            (json['yetToPassCodes'] as List? ?? []).map((e) => e as String).toList(),
+        yetToPassCount: (json['yetToPassCount'] as num?)?.toInt() ?? 0,
+      );
+}
