@@ -122,7 +122,7 @@ def drive_list_folder(fetcher, fid: str) -> list[tuple[str, str, str]]:
 
 
 def discover_result_pdfs(fetcher, page_url: str = RESULTS_PAGE_URL,
-                         max_depth: int = 3, pause_seconds: float = 0.2,
+                         max_depth: int = 6, pause_seconds: float = 0.2,
                          progress=None) -> list[ResultPdf]:
     """Discover every result PDF reachable from the official results page."""
     page_html = fetcher.get_text(page_url)
@@ -133,13 +133,26 @@ def discover_result_pdfs(fetcher, page_url: str = RESULTS_PAGE_URL,
     seen_files = {f.url for f in files}
 
     def walk(fid: str, context: str, depth: int) -> None:
+        # Depth must cover the real Drive tree: several official publications
+        # (e.g. the 2022-probidhan 7th/8th semester result books) sit 4-5 levels
+        # deep, which max_depth=3 silently never reached.
         if depth > max_depth:
             return
-        try:
-            items = drive_list_folder(fetcher, fid)
-        except Exception as exc:
+        # Retry once: a transient Drive throttle used to silently drop whole
+        # subtrees (and with them, entire batches of result books).
+        items = None
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                items = drive_list_folder(fetcher, fid)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(1.0)
+        if items is None:
             if progress:
-                progress(f"drive folder {fid} failed: {exc}")
+                progress(f"drive folder {fid} failed: {last_exc}")
             return
         time.sleep(pause_seconds)
         for kind, item_id, name in items:
