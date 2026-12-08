@@ -85,6 +85,54 @@ def test_referred_record_multiline_with_ref_subjects() -> None:
     assert rec.semester_gpas["gpa4"] == 3.30
 
 
+def test_small_gpa_map_pdf_routes_to_the_gpa_map_parser(tmp_path) -> None:
+    """End-to-end regression: a SMALL (≤60 pages) institute-wise gpa-map book
+    used to fall into the pdfplumber table parser, which garbled every record
+    (no gpaN map, no ref_sub codes, wrong gpa, status None). The router must
+    probe for the `gpaN:` format and use the gpa-map text parser."""
+    from reportlab.pdfgen import canvas
+
+    path = tmp_path / "small_gpa_map_book.pdf"
+    c = canvas.Canvas(str(path))
+    c.setFont("Courier", 7)
+    lines = [
+        "Bangladesh Technical Education Board",
+        "Diploma in Engineering 7th Semester Examination 2026",
+        "11044 - Himaloy Polytechnic Institute, Panchagarh",
+        "It is to be notified all concerned that roll numbers who have passed in all subjects in the",
+        "7th semester examination are listed below in accordance with the regulation of the Board.",
+        "700014 ( gpa7: 3.73, gpa6: 3.61, gpa5: 3.20, gpa4: 3.10, gpa3: 3.33, gpa2: 3.12, gpa1: 3.30 )",
+        "700022 ( gpa7: ref, gpa6: 3.44, gpa5: 3.20, ref_sub: 27061(T), 27073(T) )",
+        "712990 ( gpa7: 3.54, gpa6: 3.45, gpa5: ref, gpa4: 3.18, gpa3: 3.33, gpa2: 3.12, gpa1: 3.30,",
+        "ref_sub: 28553(T) )",
+    ]
+    y = 800
+    for ln in lines:
+        c.drawString(40, y, ln)
+        y -= 11
+    c.save()
+
+    result = parse_pdf(str(path), ocr=False)
+    assert result.records, f"no records parsed: {result.warnings}"
+    by_roll = {r.roll: r for r in result.records}
+    assert set(by_roll) == {"700014", "700022", "712990"}
+
+    r990 = by_roll["712990"]
+    assert r990.status == "pass"
+    assert r990.gpa == 3.54
+    assert r990.exam_semester == 7
+    assert r990.semester_gpas == {
+        "gpa1": 3.3, "gpa2": 3.12, "gpa3": 3.33, "gpa4": 3.18,
+        "gpa5": "ref", "gpa6": 3.45, "gpa7": 3.54,
+    }
+    assert [s["code"] for s in r990.subjects] == ["28553"]
+
+    r022 = by_roll["700022"]
+    assert r022.status == "referred"
+    assert r022.semester_gpas["gpa7"] == "ref"
+    assert [s["code"] for s in r022.subjects] == ["27061", "27073"]
+
+
 def test_ref_tokens_kept_verbatim_in_semester_gpas() -> None:
     # 'ref' must survive as the board's own token — collapsing it to None
     # would erase the pass/fail distinction the marksheet needs.

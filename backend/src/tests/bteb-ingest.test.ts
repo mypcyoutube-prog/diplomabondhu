@@ -129,24 +129,27 @@ describe('BTEB ingest endpoints (service-token protected)', () => {
       .send({ sourceUrl: 'https://bteb.gov.bd/uploads/cum7.pdf', sha256: 'c'.repeat(64), examYear: 2026, semester: 7 });
     const id = f.body.data.resultFileId as string;
 
-    // First ingest: an older parser version without the gpa-map.
+    // First ingest: an older parser version — garbled values, no gpa-map.
     await request(app).post('/api/v1/bteb/ingest/records').set(auth())
-      .send({ records: [{ resultFileId: id, roll: '712990', gpa: 3.54, status: 'pass', examYear: 2026, semester: 7 }] });
-    // Re-ingest (re-parse): the cumulative gpa-map is now extracted.
+      .send({ records: [{ resultFileId: id, roll: '712990', gpa: 3.0, status: 'unknown', examYear: 2026, semester: 7, subjects: [{ code: '11111' }, { code: '11111' }] }] });
+    // Re-ingest (re-parse): correct values + the cumulative gpa-map.
     const res = await request(app).post('/api/v1/bteb/ingest/records').set(auth())
       .send({ records: [{
         resultFileId: id, roll: '712990', gpa: 3.54, status: 'pass', examYear: 2026, semester: 7,
-        semesterGpas: { gpa1: 3.3, gpa2: 3.12, gpa5: 'ref', gpa7: 3.54 }, examSemester: 7
+        semesterGpas: { gpa1: 3.3, gpa2: 3.12, gpa5: 'ref', gpa7: 3.54 }, examSemester: 7,
+        subjects: [{ code: '28553' }]
       }] });
     expect(res.status).toBe(201);
     expect(res.body.data.inserted).toBe(0); // duplicate row…
-    expect(res.body.data.duplicates).toBe(1); // …but the map is backfilled
+    expect(res.body.data.duplicates).toBe(1); // …but refreshed in place
 
     const { BtebResultRecord } = await import('../models/bteb-result-record.model');
-    const doc = await BtebResultRecord.findOne({ roll: '712990' }).lean() as { semesterGpas?: Record<string, unknown>; examSemester?: number; gpa?: number };
+    const doc = await BtebResultRecord.findOne({ roll: '712990' }).lean() as { semesterGpas?: Record<string, unknown>; examSemester?: number; gpa?: number; status?: string; subjects: { code?: string }[] };
     expect(doc.semesterGpas).toEqual({ gpa1: 3.3, gpa2: 3.12, gpa5: 'ref', gpa7: 3.54 });
     expect(doc.examSemester).toBe(7);
     expect(doc.gpa).toBe(3.54);
+    expect(doc.status).toBe('pass');
+    expect(doc.subjects).toEqual([{ code: '28553' }]); // garbled old subjects replaced
   });
 
   it('rejects a malformed semesterGpas map (bad token / bad key)', async () => {

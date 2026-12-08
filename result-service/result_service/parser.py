@@ -277,6 +277,27 @@ def _parse_text_line(line: str) -> ParsedRecord | None:
     )
 
 
+def _looks_like_gpa_map(path: str, probe_pages: int = 3) -> bool:
+    """Detect the institute-wise cumulative format: `745547 { gpa7: ref, ... }`.
+
+    These books are often SMALL (one institute per section, frequently under
+    60 pages) — without this probe they fell into the pdfplumber table parser,
+    which garbled them (wrong gpa, no ref_sub codes, no semester map)."""
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(path)
+        hits = 0
+        for page_no in range(min(probe_pages, len(pdf))):
+            text = pdf[page_no].get_textpage().get_text_bounded() or ""
+            hits += len(GPA_ENTRY_RE.findall(text))
+            if hits >= 3:
+                return True
+        return False
+    except Exception:
+        return False
+
+
 def _looks_like_gazette(path: str, probe_pages: int = 3) -> bool:
     """Detect the roll+GPA gazette format from the first content pages."""
     try:
@@ -345,6 +366,11 @@ def parse_pdf(
         on_page(0, page_count)
     if _looks_like_gazette(path):
         return _parse_pdf_gazette_text(path, max_pages, page_count, on_page, on_warning, ocr)
+    # Institute-wise cumulative gpa-map books must ALWAYS go to the gpa-map
+    # text parser — many are well under 60 pages, and the pdfplumber table
+    # parser silently garbles this format (no gpaN map, no ref_sub codes).
+    if _looks_like_gpa_map(path):
+        return _parse_pdf_gpa_map_text(path, max_pages, page_count, on_page, on_warning, ocr)
     if table_page_limit is not None and page_count <= table_page_limit:
         return _parse_pdf_pdfplumber(path, max_pages, on_page, on_warning, ocr)
     return _parse_pdf_gpa_map_text(path, max_pages, page_count, on_page, on_warning, ocr)

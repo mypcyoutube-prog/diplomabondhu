@@ -173,9 +173,14 @@ export interface RecordIngestRow {
 }
 
 /**
- * Bulk upsert of extracted rows. Duplicate (resultFileId, roll) rows are
- * skipped, not overwritten — a revised result always arrives as a NEW file
- * with its own rows, so student history is never lost.
+ * Bulk upsert of extracted rows.
+ *
+ * - A revised result always arrives as a NEW file with its own rows, so
+ *   student history is never lost and duplicates are counted, not created.
+ * - A duplicate (resultFileId, roll) row IS refreshed via $set: a re-parse of
+ *   the same gazette (parser upgrade / --reparse backfill) must replace the
+ *   extracted values — including fixing rows an older parser garbled — with
+ *   what the current parser reads from the same official PDF.
  */
 export async function ingestRecords(rows: RecordIngestRow[]): Promise<{ inserted: number; duplicates: number; invalidFileRefs: number }> {
   const fileIds = [...new Set(rows.map((r) => r.resultFileId))];
@@ -188,20 +193,19 @@ export async function ingestRecords(rows: RecordIngestRow[]): Promise<{ inserted
   for (let i = 0; i < rows.length; i += batchSize) {
     const batch = rows.slice(i, i + batchSize);
     const bulk = batch.map((r) => {
-      // semesterGpas/examSemester live in $set (NOT $setOnInsert) so a re-parse
-      // of an already-imported cumulative gazette backfills the map onto
-      // existing rows — the rest of the row keeps its original values.
-      const resheet: Record<string, unknown> = {};
-      if (r.semesterGpas !== undefined) resheet.semesterGpas = r.semesterGpas;
-      if (r.examSemester !== undefined) resheet.examSemester = r.examSemester;
-      const { semesterGpas: _sg, examSemester: _es, ...onInsert } = r;
+      // Drop undefined values so $set never writes explicit nulls for fields
+      // the source PDF simply does not contain.
+      const doc: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(r)) {
+        if (v !== undefined) doc[k] = v;
+      }
+      doc.subjects = r.subjects ?? [];
       return {
         updateOne: {
           filter: { resultFileId: new Types.ObjectId(r.resultFileId), roll: r.roll },
-          update: {
-            ...(Object.keys(resheet).length > 0 ? { $set: resheet } : {}),
-            $setOnInsert: { ...onInsert, subjects: r.subjects ?? [] } as unknown as IBtebResultRecord,
-          },
+          // $set applies on insert AND on duplicate-match — new rows are
+          // created, existing rows are refreshed in place.
+          update: { $set: doc },
           upsert: true
         }
       };
