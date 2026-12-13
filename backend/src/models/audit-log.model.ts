@@ -21,9 +21,12 @@ const auditLogSchema = new Schema<IAuditLog>({
   after: Schema.Types.Mixed,
   ip: String,
   userAgent: String,
-  at: { type: Date, default: Date.now, index: true }
+  at: { type: Date, default: Date.now }
 }, { timestamps: false });
 
+// TTL — audit entries self-destruct after 180 days so the log can never fill
+// the cluster (Atlas M0 counts indexSize toward the 512 MB quota too).
+auditLogSchema.index({ at: 1 }, { expireAfterSeconds: 15552000 });
 auditLogSchema.index({ actorId: 1, at: -1 });
 auditLogSchema.index({ targetType: 1, targetId: 1 });
 

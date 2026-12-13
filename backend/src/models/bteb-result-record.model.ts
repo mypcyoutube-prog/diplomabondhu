@@ -56,8 +56,11 @@ const subjectSchema = new Schema<IBtebResultSubject>({
 
 const schema = new Schema<IBtebResultRecord>({
   resultFileId: { type: Schema.Types.ObjectId, ref: 'BtebResultFile', required: true },
-  curriculumSlug: { type: String, trim: true, lowercase: true, maxlength: 100, index: true },
-  examYear: { type: Number, index: true },
+  // No standalone curriculumSlug/examYear indexes: the compound
+  // {curriculumSlug, examYear, semester, roll} index below already serves every
+  // prefix query, and on Atlas M0 indexSize counts toward the 512 MB quota.
+  curriculumSlug: { type: String, trim: true, lowercase: true, maxlength: 100 },
+  examYear: { type: Number },
   semester: { type: Number },
   examSession: { type: String, trim: true, maxlength: 100 },
   roll: { type: String, required: true, trim: true, maxlength: 50 },
@@ -76,7 +79,9 @@ const schema = new Schema<IBtebResultRecord>({
   status: { type: String, enum: ['pass', 'fail', 'referred', 'unknown'] },
   subjects: { type: [subjectSchema], default: [] },
   sourceUrl: { type: String, maxlength: 1000 },
-  deletedAt: { type: Date, default: null }
+  // No default: null — writing the field on every row costs ~20 bytes ×
+  // millions of rows. Queries filtering deletedAt: null match absent fields too.
+  deletedAt: { type: Date }
 }, { timestamps: true });
 
 schema.index({ resultFileId: 1, roll: 1 }, { unique: true });
