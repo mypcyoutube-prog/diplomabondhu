@@ -7,7 +7,7 @@ re-added from scratch via the official importers. The file registry
 "already registered" and import nothing.
 
 NEVER touched (kept intact on purpose):
-  * btebsubjects            — the full subject catalogue
+  * bteb_subjects             — the full subject catalogue
   * btebnotices / btebsources / users / everything else
 
 Both result collections are DROPPED (not emptied) — on Atlas M0 a drop reclaims
@@ -69,7 +69,7 @@ def main() -> int:
     print(f"database: {db.name}")
 
     protected = {
-        "btebsubjects": db["btebsubjects"].count_documents({}),
+        "bteb_subjects": db["bteb_subjects"].count_documents({}),
         "btebnotices": db["btebnotices"].count_documents({}),
     }
     targets = {
