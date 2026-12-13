@@ -289,6 +289,89 @@ def test_results_page_discovery_failure_marks_job_failed(monkeypatch) -> None:
     assert "discovery failed" in summary["error"]
 
 
+def test_results_page_known_urls_skipped_before_download(monkeypatch, tmp_path: Path) -> None:
+    """Registered sourceUrls must never be re-downloaded by scheduled scans."""
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    known_url = "https://drive.google.com/file/d/CCCfile111111111/view"
+    items = [_results_page_item(known_url)]
+    # No download configured: any download attempt raises via FakeResultsFetcher.
+    ingest = RecordingIngest()
+    importer = BtebImporter(ingest, fetcher=FakeResultsFetcher({}, {}),
+                            mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(BtebImporter, "_known_result_source_urls",
+                        lambda self: {"CCCfile111111111"})
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(
+        bteb_importer, "_JobControls",
+        lambda uri, db: FakeControls(["queued"], filters={"resultsPage": True}))
+
+    summary = importer.run_job("5e0c" + "9" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["itemsDuplicate"] == 1
+    assert summary["itemsNew"] == 0
+    assert ingest.result_files == [], "known files must be skipped before ingest"
+
+
+def test_results_page_known_urls_reparsed_when_requested(monkeypatch, tmp_path: Path) -> None:
+    """filters.reparse=true must bypass the registered-URL pre-check."""
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    known_url = "https://drive.google.com/file/d/CCCfile111111111/view"
+    items = [_results_page_item(known_url)]
+    ingest = RecordingIngest(duplicate_first=True)
+    importer = BtebImporter(
+        ingest,
+        fetcher=FakeResultsFetcher(
+            {}, {"https://drive.google.com/uc?export=download&id=CCCfile111111111": gazette_pdf.read_bytes()}),
+        mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(BtebImporter, "_known_result_source_urls",
+                        lambda self: {"CCCfile111111111"})
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(
+        bteb_importer, "_JobControls",
+        lambda uri, db: FakeControls(["queued"],
+                                     filters={"resultsPage": True, "reparse": True}))
+
+    summary = importer.run_job("5e0c" + "8" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["itemsDuplicate"] == 1
+    assert len(ingest.record_batches) == 1, "reparse must re-download and re-parse"
+
+
+def test_results_page_unknown_year_skipped_when_min_year_set(monkeypatch, tmp_path: Path) -> None:
+    """Year-less titles (manuals, focal-point lists) never import once minYear
+    is set — same honest rule as import_missing_official.py."""
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    manual_url = "https://drive.google.com/file/d/EEEfile5/view"
+    items = [_results_page_item(manual_url, "Diploma-in-Engineering Manual Result/BOOK.pdf")]
+    ingest = RecordingIngest()
+    importer = BtebImporter(
+        ingest,
+        fetcher=FakeResultsFetcher(
+            {}, {"https://drive.google.com/uc?export=download&id=EEEfile5": gazette_pdf.read_bytes()}),
+        mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(BtebImporter, "_known_result_source_urls", lambda self: set())
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(
+        bteb_importer, "_JobControls",
+        lambda uri, db: FakeControls(["queued"],
+                                     filters={"resultsPage": True, "minYear": 2022}))
+
+    summary = importer.run_job("5e0c" + "7" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["skippedItems"] == 1
+    assert summary["itemsNew"] == 0
+    assert ingest.result_files == []
+
+
 def test_results_page_min_year_skips_older_gazettes(monkeypatch, tmp_path: Path) -> None:
     gazette_pdf = tmp_path / "gazette.pdf"
     make_text_pdf(gazette_pdf, GAZETTE_LINES)

@@ -252,6 +252,37 @@ class BtebImporter:
     # ------------------------------------------------------------------ #
 
     @staticmethod
+    def _source_key(url: str) -> str:
+        """Dedup key for a results-page source URL: the Drive file id when
+        present, else the URL itself (mirrors import_missing_official's
+        registered-set build)."""
+        m = re.search(r"file/d/([A-Za-z0-9_-]{10,})", url or "")
+        return m.group(1) if m else (url or "").strip()
+
+    def _known_result_source_urls(self) -> set[str]:
+        """sourceUrls already registered in btebresultfiles (any status).
+
+        An empty set is returned when MongoDB cannot be reached so a transient
+        DB problem degrades to the old download+dedup flow instead of failing
+        the whole scan."""
+        client = None
+        try:
+            from pymongo import MongoClient
+
+            client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=10000)
+            docs = client[self.db_name]["btebresultfiles"].find(
+                {"deletedAt": None, "sourceUrl": {"$exists": True, "$nin": [None, ""]}},
+                {"sourceUrl": 1})
+            return {self._source_key(d["sourceUrl"]) for d in docs}
+        except Exception:
+            log.warning("results page: registered-URL pre-check unavailable — "
+                        "falling back to download+dedup", exc_info=True)
+            return set()
+        finally:
+            if client is not None:
+                client.close()
+
+    @staticmethod
     def _title_year(title: str) -> int | None:
         """Latest 4-digit exam year mentioned in a results-page item title
         (folder paths may also carry regulation years, hence max()). Lookarounds
@@ -284,6 +315,13 @@ class BtebImporter:
         counts["itemsFound"] = len(items)
         self._progress(job_id, totalItems=len(items))
 
+        # Registered-URL pre-check: without it every scheduled scan re-downloaded
+        # EVERY gazette (hundreds of MB per scan) just to learn at ingest time
+        # that it was already imported. Known sourceUrls are now skipped before
+        # any download; filters.reparse=true still forces the full re-parse.
+        # If MongoDB is unreachable the scan falls back to the old behaviour.
+        known_urls: set[str] = set() if reparse else self._known_result_source_urls()
+
         resume_cursor = job.get("cursor")
         skipping = bool(resume_cursor)
         for item in items:
@@ -294,13 +332,21 @@ class BtebImporter:
                 continue
             if min_year is not None:
                 year = self._title_year(item.title)
-                if year is not None and year < min_year:
+                # Unknown-year titles (manuals, focal-point lists, guide books)
+                # are never imported either — same rule as import_missing_official.
+                if year is None or year < min_year:
                     counts["skippedItems"] += 1
-                    log.info("results page: gazette from %s is below minYear %s, "
-                             "skipped: %s", year, min_year, item.url)
+                    log.info("results page: gazette year %s is below minYear %s "
+                             "(or unknown), skipped: %s", year, min_year, item.url)
                     self._progress(job_id, cursor=item.url)
                     self._progress_counts(job_id, counts)
                     continue
+            if not reparse and self._source_key(item.url) in known_urls:
+                counts["itemsDuplicate"] += 1
+                log.info("results page: already registered, download skipped: %s", item.url)
+                self._progress(job_id, cursor=item.url)
+                self._progress_counts(job_id, counts)
+                continue
             try:
                 self._import_one_results_page_pdf(item, counts, reparse=reparse)
             except Exception as exc:
