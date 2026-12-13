@@ -259,11 +259,16 @@ def main() -> int:
             set_doc["name"] = entry["name"]  # a real name may overwrite a placeholder
         if entry["type"]:
             set_doc["type"] = entry["type"]
+        on_insert = {"name": entry["name"] or code, "type": entry["type"],
+                     "code": code, "createdAt": now}
+        # A key must never appear in BOTH $set and $setOnInsert — MongoDB
+        # rejects that with "would create a conflict" (code 40).
+        for k in list(on_insert):
+            if k in set_doc:
+                del on_insert[k]
         coll.update_one(
             {"regulation": reg, "technologySlug": slug, "semester": sem, "code": code},
-            {"$set": set_doc,
-             "$setOnInsert": {"name": entry["name"] or code, "type": entry["type"],
-                              "code": code, "createdAt": now}},
+            {"$set": set_doc, "$setOnInsert": on_insert},
             upsert=True)
         upserted += 1
     print(f"\nDONE: upserted {upserted:,} subjects into {COLLECTION} "
