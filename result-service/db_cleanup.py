@@ -120,10 +120,12 @@ def audit(db) -> None:
         print(f"  পুরনো English admin-import (slug-এ সাল আছে, যেমন civil-technology-2022): {eng:,}")
         print(f"  zone Bangla (slug-এ সাল নেই, যেমন civil-technology): {zone:,}")
         print(f"  নাম নেই (নাম=কোড placeholder): {placeholders:,}")
-        from collections import Counter
-        regs = Counter(subs.distinct("regulation"))
-        for reg, cnt in sorted(regs.items(), key=lambda kv: (kv[0] or 0)):
-            print(f"    regulation {reg}: {cnt:,} subjects")
+        regs = list(subs.aggregate([
+            {"$group": {"_id": "$regulation", "count": {"$sum": 1}}},
+            {"$sort": {"_id": 1}},
+        ]))
+        for r in regs:
+            print(f"    regulation {r['_id']}: {r['count']:,} subjects")
         if eng:
             print("  👉 দুই সেটই কোড দিয়ে match হয় (resolveSubjectNames), তাই English "
                   "সেট রাখলেও অ্যাপ ঠিকভাবে কাজ করবে। ডিলিট করতে চাইলে: "
