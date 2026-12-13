@@ -260,7 +260,14 @@ class BtebImporter:
         return m.group(1) if m else (url or "").strip()
 
     def _known_result_source_urls(self) -> set[str]:
-        """sourceUrls already registered in btebresultfiles (any status).
+        """sourceUrls that scheduled scans must never re-download.
+
+        Only files with actual data (status=processed) or deliberate
+        excluded markers (warnings "excluded: ...") count as known.
+        Files stuck in processing/failed/review WITHOUT an excluded marker
+        (e.g. a gazette whose PDF the board published broken) are deliberately
+        NOT in this set: every scan retries them, so a board-side fix to the
+        file is picked up automatically instead of being skipped forever.
 
         An empty set is returned when MongoDB cannot be reached so a transient
         DB problem degrades to the old download+dedup flow instead of failing
@@ -271,7 +278,12 @@ class BtebImporter:
 
             client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=10000)
             docs = client[self.db_name]["btebresultfiles"].find(
-                {"deletedAt": None, "sourceUrl": {"$exists": True, "$nin": [None, ""]}},
+                {"deletedAt": None,
+                 "sourceUrl": {"$exists": True, "$nin": [None, ""]},
+                 "$or": [
+                     {"status": "processed"},
+                     {"warnings": {"$elemMatch": {"$regex": "^excluded:"}}},
+                 ]},
                 {"sourceUrl": 1})
             return {self._source_key(d["sourceUrl"]) for d in docs}
         except Exception:
@@ -432,7 +444,14 @@ class BtebImporter:
                 log.warning("failed to mark result file %s as processing", result_file_id,
                             exc_info=True)
 
-        parse_result = self._parse_pdf_bytes(data)
+        try:
+            parse_result = self._parse_pdf_bytes(data)
+        except Exception as exc:
+            # Honest status: a registered file whose parse failed must not sit
+            # in 'processing' forever in the admin panel. Scheduled scans keep
+            # retrying it — it is not in the known-URL set unless excluded-marked.
+            self._mark_result_file_failed(result_file_id, exc)
+            raise
 
         def _finish_status() -> None:
             if not result_file_id:
@@ -473,14 +492,31 @@ class BtebImporter:
                 **({"semester": meta["semester"]} if meta["semester"] else {}),
             })
         inserted_total = 0
-        for i in range(0, len(records_payload), RECORD_BATCH_SIZE):
-            chunk = records_payload[i:i + RECORD_BATCH_SIZE]
-            if not chunk:
-                continue
-            result = self.ingest.ingest_records_bulk(chunk)
-            inserted_total += int(result.get("inserted", 0))
+        try:
+            for i in range(0, len(records_payload), RECORD_BATCH_SIZE):
+                chunk = records_payload[i:i + RECORD_BATCH_SIZE]
+                if not chunk:
+                    continue
+                result = self.ingest.ingest_records_bulk(chunk)
+                inserted_total += int(result.get("inserted", 0))
+        except Exception as exc:
+            self._mark_result_file_failed(result_file_id, exc)
+            raise
         counts["recordsInserted"] += inserted_total
         _finish_status()
+
+    def _mark_result_file_failed(self, result_file_id: str | None, exc: Exception) -> None:
+        """Report a parse/store failure on a registered result file as
+        status=failed (instead of leaving it stuck in 'processing')."""
+        if not result_file_id:
+            return
+        try:
+            self.ingest.update_result_file_status(
+                result_file_id, status="failed", record_count=0,
+                error=str(exc)[:2000])
+        except Exception:
+            log.warning("failed to mark result file %s as failed", result_file_id,
+                        exc_info=True)
 
     def _discover_result_notices(self, job: dict[str, Any]) -> list[dict[str, Any]]:
         from pymongo import MongoClient
