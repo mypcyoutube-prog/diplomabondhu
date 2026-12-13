@@ -146,6 +146,30 @@ def parse_booklist(html_text: str, slug: str) -> dict:
                 "ppwPractical": val("ব্যবহারিক/সপ্তাহ"),
                 "marks": val("নম্বর"),
             })
+
+        # 2016-regulation pages use a plain <table> per semester:
+        # code + name only (no credits/marks on the site) — parse those too.
+        if not any(s["semester"] == semester for s in out["subjects"]):
+            for tr in re.findall(r"<tr[^>]*>.*?</tr>", parts[i + 1], re.S):
+                cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
+                if len(cells) < 2:
+                    continue
+                code_m = re.search(r"([০-৯]{4,6})", cells[0])
+                name_m = re.search(r">([^<>]+)</", cells[1])
+                if not code_m or not name_m:
+                    continue
+                code = bn2int(code_m.group(1))
+                if not code:
+                    continue
+                out["subjects"].append({
+                    "semester": int(semester),
+                    "code": str(code),
+                    "name": name_m.group(1).strip(),
+                    "credits": None,
+                    "ppwTheory": None,
+                    "ppwPractical": None,
+                    "marks": None,
+                })
     return out
 
 
