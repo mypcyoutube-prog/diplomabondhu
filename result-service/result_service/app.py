@@ -30,6 +30,23 @@ from pymongo import MongoClient, ASCENDING
 from .parser import parse_pdf, to_batch
 from . import bteb_importer, bteb_monitor
 
+
+def _load_env_file(path: Path) -> None:
+    """Populate os.environ from the local .env file (already-set vars win)."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+# result-service/.env sits next to this package — same keys as the backend
+# (.env style), so one file is enough to run the monitor locally.
+_load_env_file(Path(__file__).resolve().parent.parent / ".env")
+
 BATCH_DIR = Path(os.environ.get("RESULT_BATCH_DIR", "/tmp/result-batches"))
 BATCH_DIR.mkdir(parents=True, exist_ok=True)
 
