@@ -62,6 +62,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Backfill semesterGpas onto btebresultrecords")
     ap.add_argument("--limit", type=int, default=None, help="process at most N files (smoke test)")
     ap.add_argument("--force", action="store_true", help="re-parse files whose records already carry a gpa-map")
+    ap.add_argument("--min-year", type=int, default=2025,
+                    help="skip files whose examYear is below this (cumulative books, examYear unknown, are always kept; "
+                         "pass --min-year 2023 to re-import pruned history)")
     args = ap.parse_args()
 
     # Fail FAST if the repo on disk is older than the gpa-map router fix.
@@ -87,8 +90,12 @@ def main() -> int:
     rec = db["btebresultrecords"]
     print(f"database: {db.name}")
 
+    # Cumulative gpa-map books (examYear unknown) are always kept; dedicated
+    # sheets older than the cutoff were pruned from the DB and must not be
+    # silently re-imported here.
     files = list(db["btebresultfiles"].find(
-        {"deletedAt": None, "sourceUrl": {"$nin": [None, ""]}},
+        {"deletedAt": None, "sourceUrl": {"$nin": [None, ""]},
+         "$or": [{"examYear": None}, {"examYear": {"$gte": args.min_year}}]},
         {"fileName": 1, "sourceUrl": 1, "examYear": 1, "semester": 1},
     ).sort("_id", 1))
     if args.limit:

@@ -44,7 +44,7 @@ from result_service.parser import normalize_status, parse_pdf  # noqa: E402
 DEFAULT_BASE_URL = "http://127.0.0.1:4100"
 DEFAULT_TOKEN = "change-me-shared-secret-with-result-service"
 BATCH_SIZE = 500
-MIN_YEAR = 2023
+MIN_YEAR = 2025  # result records are only kept for 2025+ (Atlas M0 quota); use --min-year to override
 
 
 def read_env_value(path: Path, key: str) -> str | None:
