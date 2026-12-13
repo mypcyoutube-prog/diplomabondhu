@@ -11,20 +11,33 @@ gap for ALL curricula, not just Diploma in Engineering.
 
 Safety:
   * default is DRY-RUN — prints what is missing, changes nothing
-  * --go performs the import (backend must be running on :4100)
+  * --go performs the import (backend must be running)
   * only PDFs that actually parse into student records are registered
   * registration is idempotent (sha256|sourceUrl) and record ingest upserts,
     so re-running is always safe
   * files whose title has no parseable exam year are LISTED but never imported
     silently (pass --allow-unknown-year to include them)
 
+Scope filters (used for the "only the latest batch" import):
+  * --match TEXT — only import files whose title contains TEXT (case-insensitive;
+    repeatable, ANY pattern matches). Without it, everything missing from
+    --min-year onwards is imported.
+  * --mark-rest — with --match + --go: every NON-matching missing 2025+ file is
+    registered as an excluded placeholder (status failed, 0 records, warning
+    "excluded: ..."). The auto-monitor dedups on sourceUrl, so those old-batch
+    PDFs are never downloaded or imported by future scans, while genuinely new
+    uploads still auto-import.
+  * --undo-excluded [--go] — delete previously created excluded placeholders.
+
 Usage (from result-service/):
     python import_missing_official.py            # dry-run: shows missing list
-    python import_missing_official.py --go       # import everything missing (2023+)
-    python import_missing_official.py --go --roll 712990
+    python import_missing_official.py --go       # import everything missing (2025+)
+    python import_missing_official.py --go --roll 712990 \
+        --match "Held in August-September, 2026" --mark-rest
 """
 
 import argparse
+import hashlib
 import sys
 import tempfile
 import time
@@ -45,6 +58,38 @@ DEFAULT_BASE_URL = "http://127.0.0.1:4100"
 DEFAULT_TOKEN = "change-me-shared-secret-with-result-service"
 BATCH_SIZE = 500
 MIN_YEAR = 2025  # result records are only kept for 2025+ (Atlas M0 quota); use --min-year to override
+
+# Warning text stored on excluded placeholder files — the stable marker that
+# --undo-excluded looks for.
+EXCLUDED_WARNING = ("excluded: old batch — outside the latest-batch import scope; "
+                    "the auto-monitor must skip this file")
+
+
+def register_placeholder(api, headers, base_url: str, item, meta: dict) -> None:
+    """Register a KNOWN-BUT-NOT-IMPORTED marker for one results-page PDF.
+
+    The auto-monitor dedups on sourceUrl, so a registered placeholder makes
+    every future scan skip this file WITHOUT downloading it again. The real
+    content sha256 is unknown (the file is never downloaded); the URL hash is
+    used instead — dedup still matches on sourceUrl, and the warning records
+    why the file has no student records."""
+    payload = {
+        "sourceUrl": item.url,
+        "sha256": hashlib.sha256(item.url.encode("utf-8")).hexdigest(),
+        "fileName": (meta.get("fileName") or item.title)[:300],
+        "resultType": "other",
+        **({"curriculumSlug": meta["curriculumSlug"]} if meta.get("curriculumSlug") else {}),
+        **({"examYear": meta["examYear"]} if meta.get("examYear") else {}),
+        **({"semester": meta["semester"]} if meta.get("semester") else {}),
+    }
+    resp = api.post(f"{base_url}/api/v1/bteb/ingest/result-file",
+                    json=payload, headers=headers)
+    resp.raise_for_status()
+    file_id = resp.json().get("data", {}).get("resultFileId", "")
+    if file_id:
+        api.post(f"{base_url}/api/v1/bteb/ingest/result-file/{file_id}/status",
+                 json={"status": "failed", "recordCount": 0, "error": EXCLUDED_WARNING},
+                 headers=headers)
 
 
 def read_env_value(path: Path, key: str) -> str | None:
@@ -79,6 +124,15 @@ def main() -> int:
     ap.add_argument("--go", action="store_true", help="actually import (default: dry-run)")
     ap.add_argument("--roll", default=None, help="highlight this roll in per-file summaries")
     ap.add_argument("--min-year", type=int, default=MIN_YEAR)
+    ap.add_argument("--match", action="append", default=[], metavar="TEXT",
+                    help="only import files whose title contains TEXT (case-insensitive); "
+                         "repeatable, ANY pattern matches")
+    ap.add_argument("--mark-rest", action="store_true",
+                    help="with --match + --go: register every non-matching missing 2025+ "
+                         "file as an excluded placeholder so the auto-monitor never "
+                         "back-imports old batches")
+    ap.add_argument("--undo-excluded", action="store_true",
+                    help="remove previously created excluded placeholders (add --go to apply)")
     ap.add_argument("--allow-unknown-year", action="store_true",
                     help="also import files whose title has no parseable exam year")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
@@ -91,6 +145,21 @@ def main() -> int:
         print("ERROR: MONGODB_URI not found in ../backend/.env")
         return 1
     client, db = find_db(mongo_uri)
+
+    if args.undo_excluded:
+        query = {"warnings": {"$elemMatch": {"$regex": "^excluded:"}},
+                 "recordCount": {"$in": [0, None]}}
+        n = db["btebresultfiles"].count_documents(query)
+        if not args.go:
+            print(f"undo-excluded: {n} placeholder doc(s) would be deleted (run again with --go)")
+            return 0
+        res = db["btebresultfiles"].delete_many(query)
+        print(f"deleted {res.deleted_count} excluded placeholder doc(s)")
+        return 0
+
+    def title_matches(title: str) -> bool:
+        text = (title or "").lower()
+        return any(p.lower() in text for p in args.match)
 
     print("walking the official BTEB results page + all linked Drive folders (depth 6)...")
     fetcher = BtebFetcher()
@@ -107,7 +176,7 @@ def main() -> int:
             registered_ids.add(f["sourceUrl"].strip())
     print(f"already registered: {len(registered_ids)} files")
 
-    missing, unknown_year, failed_urls = [], [], []
+    missing, unknown_year, rest, failed_urls = [], [], [], []
     for it in items:
         did = drive_id_of(it.url) or it.url
         if did in registered_ids:
@@ -119,12 +188,25 @@ def main() -> int:
             continue
         if year < args.min_year:
             continue
+        if args.match and not title_matches(it.title):
+            rest.append((it, meta))
+            continue
         missing.append((it, meta))
 
     print(f"\n==== MISSING ({len(missing)} files, {args.min_year}+) ====")
     for it, meta in missing:
         print(f"  [{meta.get('examYear')}] sem={meta.get('semester')} "
               f"cur={meta.get('curriculumSlug')}  {it.title[:80]}")
+    if rest:
+        label = ("WILL BE MARKED EXCLUDED (old batches — the auto-monitor will "
+                 "never import them)" if args.mark_rest
+                 else "NOT MATCHED — skipped (--mark-rest would exclude them)")
+        print(f"\n==== {label} ({len(rest)} files) ====")
+        for it, meta in rest[:30]:
+            print(f"  [{meta.get('examYear')}] sem={meta.get('semester')} "
+                  f"cur={meta.get('curriculumSlug')}  {it.title[:80]}")
+        if len(rest) > 30:
+            print(f"  ... and {len(rest) - 30} more")
     if unknown_year:
         print(f"\n==== UNKNOWN YEAR ({len(unknown_year)}) — listed, NOT imported ====")
         for it in unknown_year[:20]:
@@ -136,7 +218,8 @@ def main() -> int:
         print("\nDRY-RUN — nothing was changed. Run with --go to import these files.")
         return 0
 
-    if not missing and not (args.allow_unknown_year and unknown_year):
+    if not missing and not (args.mark_rest and rest) \
+            and not (args.allow_unknown_year and unknown_year):
         print("nothing missing — database is complete")
         return 0
 
@@ -237,8 +320,24 @@ def main() -> int:
             continue
         time.sleep(1.0)  # be polite to Drive
 
+    if args.mark_rest and rest:
+        print(f"\n==== MARKING {len(rest)} old-batch files as excluded ====")
+        marked = 0
+        for it, meta in rest:
+            try:
+                register_placeholder(api, headers, args.base_url, it, meta)
+                marked += 1
+            except KeyboardInterrupt:
+                print("\ninterrupted — re-run the same command to resume")
+                return 1
+            except Exception as exc:
+                print(f"  mark FAILED: {(meta.get('fileName') or it.title)[:60]} → {str(exc)[:120]}")
+                failed_urls.append((it.url, f"mark: {str(exc)[:150]}"))
+        print(f"marked excluded: {marked}/{len(rest)}")
+
     print("\n==== IMPORT SUMMARY ====")
-    print(f"files processed: {len(targets)} | total semesterGpas rows: {total_maps:,}")
+    print(f"files processed: {len(targets)} | marked excluded: "
+          f"{len(rest) if args.mark_rest else 0} | total semesterGpas rows: {total_maps:,}")
     if failed_urls:
         print(f"failed ({len(failed_urls)}):")
         for url, err in failed_urls:
