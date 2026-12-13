@@ -360,14 +360,18 @@ class BtebImporter:
                 # are never imported either — same rule as import_missing_official.
                 if year is None or year < min_year:
                     counts["skippedItems"] += 1
-                    log.info("results page: gazette year %s is below minYear %s "
+                    # Per-item skip lines are DEBUG so the console does not
+                    # flood with ~840 lines per scan; the final summary line
+                    # still reports skippedItems, and DEBUG can be enabled
+                    # temporarily if a specific skip ever needs auditing.
+                    log.debug("results page: gazette year %s is below minYear %s "
                              "(or unknown), skipped: %s", year, min_year, item.url)
                     pending_pushes += 1
                     _push_progress_maybe()
                     continue
             if not reparse and self._source_key(item.url) in known_urls:
                 counts["itemsDuplicate"] += 1
-                log.info("results page: already registered, download skipped: %s", item.url)
+                log.debug("results page: already registered, download skipped: %s", item.url)
                 pending_pushes += 1
                 _push_progress_maybe()
                 continue
@@ -413,7 +417,7 @@ class BtebImporter:
             tmp.close()
             if not parser_module.gazette_probe(tmp.name):
                 counts["skippedItems"] += 1
-                log.info("results page: PDF is not a gazette, skipped: %s", item.url)
+                log.debug("results page: PDF is not a gazette, skipped: %s", item.url)
                 return
         finally:
             try:
@@ -587,7 +591,7 @@ class BtebImporter:
                 tmp.close()
                 if not parser_module.gazette_probe(tmp.name):
                     counts["skippedItems"] += 1
-                    log.info("deep scan: notice PDF is not a gazette, skipped: %s", pdf_url)
+                    log.debug("deep scan: notice PDF is not a gazette, skipped: %s", pdf_url)
                     return
             finally:
                 try:
