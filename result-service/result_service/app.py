@@ -81,10 +81,14 @@ def _start_bteb_scheduler() -> None:
     # onwards (set RESULT_SCAN_MIN_YEAR=2023 in the environment / backend .env).
     _min_year_raw = os.environ.get("RESULT_SCAN_MIN_YEAR", "").strip()
     _min_year = int(_min_year_raw) if _min_year_raw.isdigit() else None
+    _scan_interval_raw = os.environ.get("RESULT_SCAN_INTERVAL_MINUTES", "").strip()
+    _scan_interval = (int(_scan_interval_raw) if _scan_interval_raw.isdigit()
+                      else 360)  # default: every 6 hours
     try:
         scheduler = bteb_monitor.build_scheduler(
             MONGO_URI, NODE_API_URL, SERVICE_TOKEN, APP_DB,
-            job_runner=_auto_run_import_job, results_min_year=_min_year)
+            job_runner=_auto_run_import_job, results_min_year=_min_year,
+            results_scan_interval_minutes=_scan_interval)
         scheduler.start()
     except Exception:  # monitoring must never block service startup
         import logging
