@@ -707,9 +707,35 @@ class NoticeScheduler:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self._fail_orphan_results_jobs()
         self._thread = threading.Thread(target=self._run, name="bteb-notice-scheduler", daemon=True)
         self._thread.start()
         log.info("BTEB notice scheduler started")
+
+    def _fail_orphan_results_jobs(self) -> None:
+        """Mark results import jobs left 'queued'/'running' by a previous
+        process as failed. Job execution is in-process (background thread),
+        so at scheduler startup no results job can legitimately be active —
+        a stale 'running' job would otherwise block queue_results_page_job_if_due
+        forever after an unclean shutdown (CTRL+C, crash, reboot)."""
+        from pymongo import MongoClient
+
+        try:
+            client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=10000)
+            try:
+                col = client[self.db_name]["btebimportjobs"]
+                res = col.update_many(
+                    {"kind": "results", "status": {"$in": ["queued", "running", "paused"]}},
+                    {"$set": {"status": "failed",
+                              "errors": ["orphaned: service restarted while this job was active"],
+                              "updatedAt": datetime.now(timezone.utc).isoformat()}})
+                if res.modified_count:
+                    log.warning("failed %d orphaned results job(s) left over from a previous run",
+                                res.modified_count)
+            finally:
+                client.close()
+        except Exception:
+            log.exception("orphan results-job cleanup failed")
 
     def stop(self) -> None:
         self._stop_event.set()
