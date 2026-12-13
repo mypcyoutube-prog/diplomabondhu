@@ -24,6 +24,7 @@ from __future__ import annotations
 import html as html_module
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
@@ -123,7 +124,7 @@ def drive_list_folder(fetcher, fid: str) -> list[tuple[str, str, str]]:
 
 def discover_result_pdfs(fetcher, page_url: str = RESULTS_PAGE_URL,
                          max_depth: int = 6, pause_seconds: float = 0.2,
-                         progress=None) -> list[ResultPdf]:
+                         progress=None, max_workers: int = 8) -> list[ResultPdf]:
     """Discover every result PDF reachable from the official results page."""
     page_html = fetcher.get_text(page_url)
     files, folders = extract_result_links(page_html)
@@ -132,12 +133,16 @@ def discover_result_pdfs(fetcher, page_url: str = RESULTS_PAGE_URL,
 
     seen_files = {f.url for f in files}
 
-    def walk(fid: str, context: str, depth: int) -> None:
-        # Depth must cover the real Drive tree: several official publications
-        # (e.g. the 2022-probidhan 7th/8th semester result books) sit 4-5 levels
-        # deep, which max_depth=3 silently never reached.
-        if depth > max_depth:
-            return
+    # Depth must cover the real Drive tree: several official publications
+    # (e.g. the 2022-probidhan 7th/8th semester result books) sit 4-5 levels
+    # deep, which max_depth=3 silently never reached.
+    # Level-synchronized BFS fetched in parallel: the official tree is
+    # hundreds of folders, and a serial walk takes longer than the scan
+    # interval (the monitor was effectively scanning non-stop). A small
+    # worker pool keeps ~8 requests in flight — still far below anything
+    # Drive would throttle.
+    def fetch_one(entry: tuple[str, str, int]):
+        fid, context, depth = entry
         # Retry once: a transient Drive throttle used to silently drop whole
         # subtrees (and with them, entire batches of result books).
         items = None
@@ -150,25 +155,33 @@ def discover_result_pdfs(fetcher, page_url: str = RESULTS_PAGE_URL,
                 last_exc = exc
                 if attempt == 0:
                     time.sleep(1.0)
-        if items is None:
-            if progress:
-                progress(f"drive folder {fid} failed: {last_exc}")
-            return
-        time.sleep(pause_seconds)
-        for kind, item_id, name in items:
-            if kind == "folder":
-                walk(item_id, f"{context}/{name}" if context else name, depth + 1)
-                continue
-            url = _DRIVE_FILE_CANONICAL.format(fid=item_id)
-            if url in seen_files:
-                continue
-            seen_files.add(url)
-            files.append(ResultPdf(
-                title=f"{context}/{name}" if context else name,
-                url=url, origin=f"drive-folder:{fid}"))
+        return fid, context, depth, items, last_exc
 
-    for fid, folder_title in folders:
-        walk(fid, folder_title, 1)
+    frontier = [(fid, title, 1) for fid, title in folders]
+    with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+        while frontier:
+            results = list(pool.map(fetch_one, frontier))
+            time.sleep(pause_seconds)
+            next_frontier: list[tuple[str, str, int]] = []
+            for fid, context, depth, items, exc in results:
+                if items is None:
+                    if progress:
+                        progress(f"drive folder {fid} failed: {exc}")
+                    continue
+                for kind, item_id, name in items:
+                    if kind == "folder":
+                        if depth + 1 <= max_depth:
+                            next_frontier.append(
+                                (item_id, f"{context}/{name}" if context else name, depth + 1))
+                        continue
+                    url = _DRIVE_FILE_CANONICAL.format(fid=item_id)
+                    if url in seen_files:
+                        continue
+                    seen_files.add(url)
+                    files.append(ResultPdf(
+                        title=f"{context}/{name}" if context else name,
+                        url=url, origin=f"drive-folder:{fid}"))
+            frontier = next_frontier
     return files
 
 

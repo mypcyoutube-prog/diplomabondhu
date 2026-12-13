@@ -324,6 +324,18 @@ class BtebImporter:
 
         resume_cursor = job.get("cursor")
         skipping = bool(resume_cursor)
+        # Progress is pushed to the backend in batches: per-item pushes meant
+        # 2 HTTP POSTs per skipped item (~2400 POSTs per scan) and flooded the
+        # console. Every 25 items is plenty for an admin progress display.
+        pending_pushes = 0
+
+        def _push_progress_maybe(force: bool = False) -> None:
+            nonlocal pending_pushes
+            if force or pending_pushes >= 25:
+                self._progress(job_id, cursor=item.url)
+                self._progress_counts(job_id, counts)
+                pending_pushes = 0
+
         for item in items:
             self._check_pause(job_id, controls)
             if skipping:
@@ -338,14 +350,14 @@ class BtebImporter:
                     counts["skippedItems"] += 1
                     log.info("results page: gazette year %s is below minYear %s "
                              "(or unknown), skipped: %s", year, min_year, item.url)
-                    self._progress(job_id, cursor=item.url)
-                    self._progress_counts(job_id, counts)
+                    pending_pushes += 1
+                    _push_progress_maybe()
                     continue
             if not reparse and self._source_key(item.url) in known_urls:
                 counts["itemsDuplicate"] += 1
                 log.info("results page: already registered, download skipped: %s", item.url)
-                self._progress(job_id, cursor=item.url)
-                self._progress_counts(job_id, counts)
+                pending_pushes += 1
+                _push_progress_maybe()
                 continue
             try:
                 self._import_one_results_page_pdf(item, counts, reparse=reparse)
@@ -354,9 +366,12 @@ class BtebImporter:
                 counts["errors"].append(f"{item.url}: {exc}")
                 self.ingest.record_processing_error(
                     stage="import", message=str(exc)[:2000], import_job_id=job_id)
-            self._progress(job_id, cursor=item.url)
-            self._progress_counts(job_id, counts)
+            pending_pushes += 1
+            _push_progress_maybe(force=True)
 
+        # Flush the last partial batch so the final counts are complete.
+        if pending_pushes:
+            self._progress_counts(job_id, counts)
         status = "completed" if counts["failedItems"] == 0 else "failed"
         self._progress(job_id, status=status, error="; ".join(counts["errors"])[:2000] or None,
                        finishedAt=_utcnow().isoformat())

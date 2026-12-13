@@ -51,6 +51,10 @@ _load_env_file(Path(__file__).resolve().parent.parent / ".env")
 # Make the monitor/importer INFO logs visible in the uvicorn console
 # (no-op when a host app already configured logging).
 logging.basicConfig(level=logging.INFO)
+# Per-request httpx lines flooded the console during scans (thousands per
+# scan); failures still surface through the importer/monitor loggers.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 BATCH_DIR = Path(os.environ.get("RESULT_BATCH_DIR", "/tmp/result-batches"))
 BATCH_DIR.mkdir(parents=True, exist_ok=True)
