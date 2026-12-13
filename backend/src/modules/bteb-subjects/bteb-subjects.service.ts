@@ -101,7 +101,16 @@ export async function resolveSubjectNames(codes: Array<string | undefined | null
   const map = new Map<string, ResolvedSubject>();
   for (const d of docs) {
     const code = String(d.code).toUpperCase();
-    if (!map.has(code)) map.set(code, { name: d.name, semester: typeof d.semester === 'number' ? d.semester : null });
+    const prev = map.get(code);
+    // Prefer a real subject name over a code-placeholder: the result-book
+    // importer stores name=code when the books carry no names, while the
+    // zone booklists carry proper names for the same codes.
+    if (!prev || (prev.name === code && d.name !== code)) {
+      map.set(code, {
+        name: d.name,
+        semester: typeof d.semester === 'number' ? d.semester : (prev?.semester ?? null)
+      });
+    }
   }
   return map;
 }
