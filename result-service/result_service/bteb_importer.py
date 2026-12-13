@@ -294,6 +294,40 @@ class BtebImporter:
             if client is not None:
                 client.close()
 
+    def _result_file_status(self, result_file_id: str) -> str | None:
+        """Read one result file's current status directly from MongoDB
+        (read-only, single lookup). None when it cannot be read (DB down,
+        unknown id) so callers can keep the conservative old behaviour."""
+        if not result_file_id:
+            return None
+        client = None
+        try:
+            from bson import ObjectId
+            from pymongo import MongoClient
+
+            client = MongoClient(self.mongo_uri, serverSelectionTimeoutMS=2000)
+            doc = client[self.db_name]["btebresultfiles"].find_one(
+                {"_id": ObjectId(result_file_id)}, {"status": 1})
+            return str(doc["status"]) if doc and doc.get("status") else None
+        except Exception:
+            log.warning("results page: could not read status of result file %s",
+                        result_file_id, exc_info=True)
+            return None
+        finally:
+            if client is not None:
+                client.close()
+
+    def _duplicate_must_retry(self, result_file_id: str) -> bool:
+        """True when a duplicate-registered file must be re-parsed this scan.
+
+        Only stuck 'processing' or 'failed' files retry. Cleanly 'processed'
+        files are never re-parsed by scheduled scans (the known-URL pre-check
+        already skips them before the download), and an unreadable status
+        conservatively keeps the old skip behaviour so a transient DB problem
+        cannot trigger a mass re-parse."""
+        status = self._result_file_status(result_file_id)
+        return status in ("processing", "failed")
+
     @staticmethod
     def _title_year(title: str) -> int | None:
         """Latest 4-digit exam year mentioned in a results-page item title
@@ -436,8 +470,14 @@ class BtebImporter:
         duplicate = action == "duplicate"
         if duplicate:
             counts["itemsDuplicate"] += 1
-            if not reparse:
+            if not reparse and not self._duplicate_must_retry(result_file_id):
                 return
+            # Scheduled scans only reach this point for duplicates that are
+            # NOT cleanly processed (stuck 'processing' or 'failed'): the
+            # known-URL pre-check already skips processed files before the
+            # download. Re-parsing either picks up a board-side fix of a
+            # previously broken PDF (status -> processed) or honestly marks
+            # the file failed instead of leaving it 'processing' forever.
         else:
             counts["itemsNew"] += 1
 

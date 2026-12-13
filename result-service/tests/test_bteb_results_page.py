@@ -254,6 +254,8 @@ def test_results_page_duplicate_not_reparsed(monkeypatch, tmp_path: Path) -> Non
         fetcher=FakeResultsFetcher(
             {}, {"https://drive.google.com/uc?export=download&id=CCCfile1": gazette_pdf.read_bytes()}),
         mongo_uri="mongodb://invalid", db_name="test")
+    # The stored file is cleanly processed -> duplicate is skipped, not re-parsed.
+    monkeypatch.setattr(BtebImporter, "_result_file_status", lambda self, rid: "processed")
     monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
                         lambda fetcher, **kw: items)
     monkeypatch.setattr(bteb_importer, "_JobControls",
@@ -266,6 +268,66 @@ def test_results_page_duplicate_not_reparsed(monkeypatch, tmp_path: Path) -> Non
     assert summary["itemsDuplicate"] == 1
     assert summary["itemsNew"] == 0
     assert ingest.record_batches == []
+
+
+def test_results_page_stuck_processing_duplicate_is_reparsed(monkeypatch, tmp_path: Path) -> None:
+    """A registered file stuck in 'processing' (e.g. the board published a
+    PDF that used to crash the parser) must be re-parsed by scheduled scans:
+    a board-side fix auto-imports instead of being skipped forever."""
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    gazette_url = "https://drive.google.com/file/d/CCCfile1/view"
+    items = [_results_page_item(gazette_url)]
+
+    ingest = RecordingIngest(duplicate_first=True)
+    importer = BtebImporter(
+        ingest,
+        fetcher=FakeResultsFetcher(
+            {}, {"https://drive.google.com/uc?export=download&id=CCCfile1": gazette_pdf.read_bytes()}),
+        mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(BtebImporter, "_result_file_status", lambda self, rid: "processing")
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"],
+                                                     filters={"resultsPage": True}))
+
+    summary = importer.run_job("5e0c" + "a" * 20)
+
+    assert summary["status"] == "completed"
+    assert summary["itemsDuplicate"] == 1
+    assert ingest.record_batches, "stuck 'processing' duplicates must be re-parsed"
+    assert ingest.file_statuses[-1]["status"] == "processed"
+
+
+def test_results_page_failed_duplicate_retried_and_marked_failed(monkeypatch, tmp_path: Path) -> None:
+    """A retried duplicate whose parse still fails must be marked 'failed'
+    (honest status) instead of sitting in 'processing' forever."""
+    gazette_pdf = tmp_path / "gazette.pdf"
+    make_text_pdf(gazette_pdf, GAZETTE_LINES)
+    gazette_url = "https://drive.google.com/file/d/CCCfile1/view"
+    items = [_results_page_item(gazette_url)]
+
+    ingest = RecordingIngest(duplicate_first=True)
+    importer = BtebImporter(
+        ingest,
+        fetcher=FakeResultsFetcher(
+            {}, {"https://drive.google.com/uc?export=download&id=CCCfile1": gazette_pdf.read_bytes()}),
+        mongo_uri="mongodb://invalid", db_name="test")
+    monkeypatch.setattr(BtebImporter, "_result_file_status", lambda self, rid: "failed")
+    monkeypatch.setattr(BtebImporter, "_parse_pdf_bytes",
+                        lambda self, data: (_ for _ in ()).throw(ValueError("broken oracle pdf")))
+    monkeypatch.setattr(bteb_importer.results_page, "discover_result_pdfs",
+                        lambda fetcher, **kw: items)
+    monkeypatch.setattr(bteb_importer, "_JobControls",
+                        lambda uri, db: FakeControls(["queued"],
+                                                     filters={"resultsPage": True}))
+
+    summary = importer.run_job("5e0c" + "b" * 20)
+
+    assert summary["failedItems"] == 1
+    assert ingest.file_statuses[-1]["status"] == "failed"
+    assert "broken oracle pdf" in (ingest.file_statuses[-1].get("error") or "")
 
 
 def test_results_page_discovery_failure_marks_job_failed(monkeypatch) -> None:
